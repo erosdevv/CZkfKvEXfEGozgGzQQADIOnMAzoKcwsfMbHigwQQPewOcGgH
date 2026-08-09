@@ -1330,13 +1330,10 @@ for _, family in ipairs(MasteryData.FAMILIES) do
 end
 
 function MasteryData.getFamily(name)
-	if not name or name == "" then return nil end
-	_G.MasteryData = MasteryData
-if getgenv then
-	getgenv().MasteryData = MasteryData
-end
-
-return { name = "mastery_data", MasteryData = MasteryData }.BY_BASE[string.lower(tostring(name))]
+	if not name or name == "" then
+		return nil
+	end
+	return MasteryData.BY_BASE[string.lower(tostring(name))]
 end
 
 function MasteryData.formatTask(entry)
@@ -1358,10 +1355,18 @@ function MasteryData.formatTask(entry)
 end
 
 function MasteryData.taskMode(task)
-	if MasteryData.FIGHT_TASKS[task] then return "Fight" end
-	if MasteryData.CAPTURE_TASKS[task] then return "Capture" end
-	if MasteryData.RALLY_TASKS[task] then return "Rally" end
-	if MasteryData.MANUAL_TASKS[task] then return "Manual" end
+	if MasteryData.FIGHT_TASKS[task] then
+		return "Fight"
+	end
+	if MasteryData.CAPTURE_TASKS[task] then
+		return "Capture"
+	end
+	if MasteryData.RALLY_TASKS[task] then
+		return "Rally"
+	end
+	if MasteryData.MANUAL_TASKS[task] then
+		return "Manual"
+	end
 	return "Unknown"
 end
 
