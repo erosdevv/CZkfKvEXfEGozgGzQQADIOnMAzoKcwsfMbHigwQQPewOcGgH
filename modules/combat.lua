@@ -1317,9 +1317,315 @@ _G.F.jackGetFoeHpRatio = function(foe)
 	return nil
 end
 
+-- Loomian Legacy type chart (attacking -> defending multipliers; 1x omitted).
+_G.F.TYPE_CHART = {
+	Fire = { Fire = 0.5, Water = 0.5, Plant = 2, Light = 0.5, Dark = 2, Ice = 2, Metal = 2, Ancient = 0.5 },
+	Water = { Fire = 2, Water = 0.5, Plant = 0.5, Electric = 2, Earth = 2, Ancient = 0.5 },
+	Plant = { Fire = 0.5, Water = 2, Plant = 0.5, Bug = 0.5, Earth = 2, Toxic = 0.5, Ancient = 0.5 },
+	Light = { Plant = 0, Light = 0.5, Dark = 2, Ancient = 2, Spirit = 2, Mind = 0.5 },
+	Dark = { Plant = 2, Light = 2, Dark = 0.5, Bug = 0.5, Spirit = 0.5, Mind = 2 },
+	Ice = { Fire = 0.5, Water = 0.5, Plant = 2, Ice = 0.5, Air = 2, Bug = 2, Earth = 2, Metal = 0.5, Brawler = 0.5 },
+	Electric = { Water = 2, Plant = 0.5, Electric = 0.5, Air = 2, Earth = 0, Metal = 2, Ancient = 0.5, Spirit = 0.5 },
+	Air = { Fire = 2, Ice = 0.5, Electric = 0.5, Bug = 2, Metal = 0.5, Brawler = 2 },
+	Bug = { Fire = 0.5, Plant = 2, Dark = 2, Air = 0.5, Bug = 0.5, Metal = 0.5, Brawler = 0.5, Mind = 2 },
+	Earth = { Fire = 2, Plant = 0.5, Electric = 2, Air = 0, Bug = 0.5, Toxic = 2, Metal = 2 },
+	Toxic = { Water = 2, Plant = 2, Earth = 0.5, Toxic = 0.5, Spirit = 0.5, Brawler = 2 },
+	Metal = { Fire = 0.5, Water = 0.5, Light = 2, Ice = 2, Electric = 0.5, Metal = 0.5, Ancient = 2 },
+	Ancient = { Light = 0.5, Metal = 0.5, Ancient = 2, Spirit = 2 },
+	Spirit = { Light = 0, Dark = 0.5, Ancient = 0.5, Spirit = 2, Brawler = 2, Mind = 2, Simple = 0.5 },
+	Brawler = { Ice = 2, Air = 0.5, Bug = 2, Toxic = 0.5, Metal = 2, Spirit = 0, Mind = 0.5, Simple = 2 },
+	Mind = { Dark = 0.5, Toxic = 2, Metal = 0.5, Brawler = 2, Mind = 0.5, Simple = 2 },
+	Simple = { Ice = 0.5, Metal = 0.5, Spirit = 0.5 },
+}
+
+_G.F.normalizeTypeName = function(value)
+	if type(value) == "table" then
+		value = value.name or value.Name or value.type or value.Type or value[1]
+	end
+	local text = tostring(value or "")
+	text = string.gsub(text, "^%s*(.-)%s*$", "%1")
+	if text == "" then
+		return nil
+	end
+	-- Strip trailing " Type" and normalize case.
+	text = string.gsub(text, "%s*[Tt]ype%s*$", "")
+	local lower = string.lower(text)
+	for name in pairs(_G.F.TYPE_CHART) do
+		if string.lower(name) == lower then
+			return name
+		end
+	end
+	-- Title-case fallback for unknown labels.
+	return string.upper(string.sub(lower, 1, 1)) .. string.sub(lower, 2)
+end
+
+_G.F.getTypeEffectiveness = function(attackType, defendType)
+	attackType = _G.F.normalizeTypeName(attackType)
+	defendType = _G.F.normalizeTypeName(defendType)
+	if not attackType or not defendType then
+		return 1
+	end
+	local row = _G.F.TYPE_CHART[attackType]
+	if type(row) ~= "table" then
+		return 1
+	end
+	local mult = row[defendType]
+	if type(mult) == "number" then
+		return mult
+	end
+	return 1
+end
+
+_G.F.collectTypeNames = function(value, into, seen)
+	into = into or {}
+	seen = seen or {}
+	if value == nil then
+		return into
+	end
+	if type(value) == "string" or type(value) == "number" then
+		local name = _G.F.normalizeTypeName(value)
+		if name and not seen[name] then
+			seen[name] = true
+			table.insert(into, name)
+		end
+		return into
+	end
+	if type(value) ~= "table" then
+		return into
+	end
+	-- Prefer explicit type fields before scanning arbitrarily.
+	for _, key in ipairs({
+		"types", "Types", "type", "Type", "type1", "Type1", "type2", "Type2",
+		"t1", "t2", "primaryType", "secondaryType",
+	}) do
+		local nested = _G.F.safeTableGet(value, key)
+		if nested ~= nil and nested ~= value then
+			_G.F.collectTypeNames(nested, into, seen)
+		end
+	end
+	-- Array-like type lists.
+	for index, nested in ipairs(value) do
+		if type(nested) == "string" or type(nested) == "number" or (type(nested) == "table" and nested ~= value) then
+			_G.F.collectTypeNames(nested, into, seen)
+		end
+		if index >= 4 then
+			break
+		end
+	end
+	return into
+end
+
+_G.F.getMonsterTypes = function(monster)
+	local types = {}
+	local seen = {}
+	if type(monster) ~= "table" then
+		return types
+	end
+
+	_G.F.collectTypeNames(monster, types, seen)
+	local summary = _G.F.safeTableGet(monster, "summ") or _G.F.safeTableGet(monster, "summary")
+	if type(summary) == "table" then
+		_G.F.collectTypeNames(summary, types, seen)
+	end
+	local modelData = _G.F.safeTableGet(monster, "modelData")
+	if type(modelData) == "table" then
+		_G.F.collectTypeNames(modelData, types, seen)
+	end
+
+	-- Cap to two types (Loomians are mono/dual).
+	while #types > 2 do
+		table.remove(types)
+	end
+	return types
+end
+
+_G.F.getMoveTypeName = function(moveData)
+	if type(moveData) ~= "table" then
+		return nil
+	end
+	for _, key in ipairs({ "type", "Type", "etype", "moveType", "typing" }) do
+		local value = _G.F.safeTableGet(moveData, key)
+		local name = _G.F.normalizeTypeName(value)
+		if name then
+			return name
+		end
+	end
+	local types = _G.F.collectTypeNames(_G.F.safeTableGet(moveData, "types"))
+	return types[1]
+end
+
+_G.F.getMovePower = function(moveData)
+	if type(moveData) ~= "table" then
+		return 0
+	end
+	for _, key in ipairs({ "power", "Power", "bp", "basePower", "BasePower", "strength", "dmg", "damage" }) do
+		local value = tonumber(_G.F.safeTableGet(moveData, key))
+		if value and value > 0 then
+			return value
+		end
+	end
+	return 0
+end
+
+_G.F.isSupportMoveData = function(moveData)
+	if type(moveData) ~= "table" then
+		return true
+	end
+	local category = tostring(_G.F.safeTableGet(moveData, "category") or _G.F.safeTableGet(moveData, "Category") or "")
+	category = string.lower(category)
+	if category == "support" or category == "status" or category == "non-damaging" then
+		return true
+	end
+	local name = string.lower(tostring(_G.F.jackGetBattleGuiMoveName(moveData) or ""))
+	if name == "spare" or name == "rest" or name == "wait" then
+		return true
+	end
+	return _G.F.getMovePower(moveData) <= 0 and category == ""
+end
+
+_G.F.getMoveEffectivenessAgainst = function(moveData, foeTypes)
+	local moveType = _G.F.getMoveTypeName(moveData)
+	if not moveType or type(foeTypes) ~= "table" or #foeTypes == 0 then
+		return 1
+	end
+	local mult = 1
+	for _, defendType in ipairs(foeTypes) do
+		mult = mult * _G.F.getTypeEffectiveness(moveType, defendType)
+	end
+	return mult
+end
+
+_G.F.canAffordMoveData = function(battleGui, moveData)
+	if type(moveData) ~= "table" then
+		return false
+	end
+	local energyCost = tonumber(moveData.energy)
+	if not energyCost or energyCost <= 0 then
+		return true
+	end
+	local active = type(battleGui) == "table" and battleGui.activeMonster or nil
+	if type(active) ~= "table" then
+		return true
+	end
+	if active.bypassEnergy then
+		return true
+	end
+	local energy = tonumber(active.energy)
+	if energy == nil then
+		return true
+	end
+	return energy >= energyCost
+end
+
+_G.F.safeFireSignal = function(signal, ...)
+	if signal == nil then
+		return false
+	end
+	local args = { ... }
+
+	-- Never read .fire/.Fire directly outside pcall: custom Signal __index
+	-- errors on missing members (e.g. "Attempt to get Signal::fire").
+	local okFire = pcall(function()
+		signal:Fire(table.unpack(args))
+	end)
+	if okFire then
+		return true
+	end
+
+	local okLower = pcall(function()
+		signal:fire(table.unpack(args))
+	end)
+	if okLower then
+		return true
+	end
+
+	if type(firesignal) == "function" then
+		local ok = pcall(function()
+			firesignal(signal, table.unpack(args))
+		end)
+		if ok then
+			return true
+		end
+	end
+
+	return false
+end
+
+_G.F.jackScoreBattleMoveSlot = function(battleGui, moveData, foeTypes, opts)
+	opts = opts or {}
+	if type(moveData) ~= "table" or moveData.disabled then
+		return nil
+	end
+	if not _G.F.canAffordMoveData(battleGui, moveData) then
+		return nil
+	end
+
+	local name = string.lower(tostring(_G.F.jackGetBattleGuiMoveName(moveData) or ""))
+	if name == "spare" then
+		return nil
+	end
+
+	local support = _G.F.isSupportMoveData(moveData)
+	local power = _G.F.getMovePower(moveData)
+	local effectiveness = _G.F.getMoveEffectivenessAgainst(moveData, foeTypes)
+
+	if support and power <= 0 then
+		-- Keep a tiny score so an all-status moveset still acts.
+		return 0.05
+	end
+
+	if effectiveness <= 0 then
+		return -1
+	end
+
+	local score = math.max(power, 1) * effectiveness
+	if opts.preferSuperEffective then
+		if effectiveness >= 2 then
+			score = score + 1000
+		elseif effectiveness > 1 then
+			score = score + 250
+		elseif effectiveness < 1 then
+			score = score - 100
+		end
+	end
+
+	-- Slight preference for higher BP when effectiveness ties.
+	score = score + (power * 0.01)
+	return score
+end
+
+_G.F.jackPickBestMoveSlot = function(battle, battleGui, fallbackSlot, opts)
+	opts = opts or {}
+	fallbackSlot = math.clamp(math.floor(tonumber(fallbackSlot) or 1), 1, 4)
+	if type(battleGui) ~= "table" or type(battleGui.moves) ~= "table" then
+		return fallbackSlot
+	end
+
+	local foe = _G.F.jackGetBattleFoe(battle, battleGui)
+	local foeTypes = _G.F.getMonsterTypes(foe)
+	local bestSlot = nil
+	local bestScore = -math.huge
+
+	for slot = 1, 4 do
+		local moveData = battleGui.moves[slot]
+		local score = _G.F.jackScoreBattleMoveSlot(battleGui, moveData, foeTypes, opts)
+		if type(score) == "number" and score > bestScore then
+			bestScore = score
+			bestSlot = slot
+		end
+	end
+
+	if bestSlot and bestScore >= 0 then
+		return bestSlot
+	end
+
+	-- If everything is 0x / unaffordable, fall back.
+	return fallbackSlot
+end
+
 _G.F.jackResolveWildAutoMoveSlot = function(battle, battleGui, fallbackSlot)
 	fallbackSlot = math.clamp(math.floor(tonumber(fallbackSlot) or 1), 1, 4)
-	if type(battle) ~= "table" or battle.kind ~= "wild" or type(battleGui) ~= "table" then
+	if type(battle) ~= "table" or type(battleGui) ~= "table" then
 		return fallbackSlot
 	end
 
@@ -1340,6 +1646,18 @@ _G.F.jackResolveWildAutoMoveSlot = function(battle, battleGui, fallbackSlot)
 		if corruptSlot then
 			return math.clamp(math.floor(corruptSlot), 1, 4)
 		end
+	end
+
+	local preferSE = _G.masteryPreferSuperEffective == true
+		or (_G.autoMasteryEnabled == true and tostring(_G.masteryTaskPreference or "") == "KnockOutEffective")
+	local wantBest = _G.autoPickBestMoveEnabled ~= false
+		or preferSE
+		or _G.autoMasteryEnabled == true
+
+	if wantBest then
+		return _G.F.jackPickBestMoveSlot(battle, battleGui, fallbackSlot, {
+			preferSuperEffective = preferSE,
+		})
 	end
 
 	return fallbackSlot
@@ -1430,11 +1748,8 @@ _G.F.jackUseBattleGuiMove = function(moveSlot)
 				end)
 			end
 			_G.F.jackEnterGameContext()
-			if type(battleGui.inputEvent) == "table" and type(battleGui.inputEvent.fire) == "function" then
-				pcall(function()
-					battleGui.inputEvent:fire("rest 0")
-				end)
-			end
+			-- Signal __index errors on missing members; never probe .fire directly.
+			_G.F.safeFireSignal(battleGui.inputEvent, "rest 0")
 			if type(battleGui.exitButtonsMoveChosen) == "function" then
 				pcall(function()
 					battleGui:exitButtonsMoveChosen()
@@ -1450,7 +1765,11 @@ _G.F.jackUseBattleGuiMove = function(moveSlot)
 
 	-- Latch key BEFORE the click so overlapping ticks cannot double-submit.
 	_G.jackLastMoveInputKey = inputKey
-	_G.F.jackMarkMoveBusy(0.55)
+	local busyFor = 0.55
+	if _G.autoMasteryEnabled and not _G.masteryFastBattle then
+		busyFor = 0.9
+	end
+	_G.F.jackMarkMoveBusy(busyFor)
 	_G.F.jackEnterGameContext()
 	local ok = pcall(function()
 		battleGui:onMoveClicked(moveSlot)
@@ -1480,9 +1799,8 @@ _G.F.jackRunAutoMoveTick = function(allowWild)
 
 	local moveSlot = tonumber(string.match(_G.jackAutoBattle.Move, "(%d+)")) or 1
 	local battleGui = _G.F.getBattleGuiModule()
-	if allowWild then
-		moveSlot = _G.F.jackResolveWildAutoMoveSlot(battle, battleGui, moveSlot)
-	end
+	-- Always run resolver for Spare/Corrupt/best-move (wild + trainers).
+	moveSlot = _G.F.jackResolveWildAutoMoveSlot(battle, battleGui, moveSlot)
 
 	return _G.F.jackUseBattleGuiMove(moveSlot)
 end
@@ -3888,8 +4206,18 @@ _G.F.getBattleYesOrNoLiveState = function()
 
 			if ok then
 				for _, upvalue in ipairs(upvalues) do
-					if type(upvalue) == "table" and type(upvalue.Fire) == "function" and type(upvalue.Wait) == "function" then
-						yesNoSignal = upvalue
+				if type(upvalue) == "table" then
+						local hasFire = false
+						local hasWait = false
+						pcall(function()
+							hasFire = type(upvalue.Fire) == "function"
+						end)
+						pcall(function()
+							hasWait = type(upvalue.Wait) == "function"
+						end)
+						if hasFire and hasWait then
+							yesNoSignal = upvalue
+						end
 					end
 
 					if type(upvalue) == "table" and upvalue.Visible == true then
@@ -3936,24 +4264,8 @@ end
 _G.F.fireBattleYesOrNoAnswer = function(answer, yesNoSignal, noButton)
 	local clicked = false
 
-	if yesNoSignal and type(yesNoSignal.Fire) == "function" then
-		local okFire = pcall(function()
-			yesNoSignal:Fire(answer and true or false)
-		end)
-		clicked = clicked or okFire
-
-		if type(firesignal) == "function" then
-			local okSignal, signal = pcall(function()
-				return yesNoSignal
-			end)
-
-			if okSignal and signal then
-				local okSignalFire = pcall(function()
-					firesignal(signal, answer and true or false)
-				end)
-				clicked = clicked or okSignalFire
-			end
-		end
+	if yesNoSignal then
+		clicked = _G.F.safeFireSignal(yesNoSignal, answer and true or false) or clicked
 	end
 
 	if noButton then

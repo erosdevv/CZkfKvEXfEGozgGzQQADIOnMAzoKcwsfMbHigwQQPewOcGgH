@@ -1877,6 +1877,8 @@ _G.F.collectConfigSnapshot = function()
 		masteryTaskPreference = _G.masteryTaskPreference,
 		masterySourceMode = _G.masterySourceMode,
 		masterySkipManual = _G.F.getToggleConfigValue(_G.configUi.masterySkipManualToggle, _G.masterySkipManual ~= false),
+		masteryFastBattle = _G.F.getToggleConfigValue(_G.configUi.masteryFastBattleToggle, _G.masteryFastBattle == true),
+		autoPickBestMoveEnabled = _G.F.getToggleConfigValue(_G.configUi.autoPickBestMoveToggle, _G.autoPickBestMoveEnabled ~= false),
 		masteryDelay = _G.masteryDelay,
 		masteryCompletedTasks = _G.masteryCompletedTasks,
 		autoEncounterEnabled = _G.F.getToggleConfigValue(_G.configUi.autoEncounterToggle, _G.autoEncounterEnabled),
@@ -1988,6 +1990,14 @@ _G.F.applyConfigVariables = function(data)
 
 	if data.masterySkipManual ~= nil then
 		_G.masterySkipManual = _G.F.configBool(data.masterySkipManual, true)
+	end
+
+	if data.masteryFastBattle ~= nil then
+		_G.masteryFastBattle = _G.F.configBool(data.masteryFastBattle, false)
+	end
+
+	if data.autoPickBestMoveEnabled ~= nil then
+		_G.autoPickBestMoveEnabled = _G.F.configBool(data.autoPickBestMoveEnabled, true)
 	end
 
 	if data.masteryDelay ~= nil then
@@ -2274,6 +2284,8 @@ _G.F.syncConfigUiFromVariables = function()
 	_G.F.setToggleUi(_G.configUi.keepAllToggle, _G.keepAll)
 	_G.F.setToggleUi(_G.configUi.autoMasteryToggle, _G.autoMasteryEnabled)
 	_G.F.setToggleUi(_G.configUi.masterySkipManualToggle, _G.masterySkipManual ~= false)
+	_G.F.setToggleUi(_G.configUi.masteryFastBattleToggle, _G.masteryFastBattle == true)
+	_G.F.setToggleUi(_G.configUi.autoPickBestMoveToggle, _G.autoPickBestMoveEnabled ~= false)
 	_G.F.setSliderUi(_G.configUi.masteryDelay, _G.masteryDelay)
 	if _G.configUi.masteryTaskDropdown and type(_G.configUi.masteryTaskDropdown.Set) == "function" then
 		pcall(function()
