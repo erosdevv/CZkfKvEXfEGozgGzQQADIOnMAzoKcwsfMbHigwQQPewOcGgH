@@ -72,36 +72,52 @@ _G.F.runAutoHealOnce = function(force)
 		return true, "Party already at full health."
 	end
 
-	-- Trainer farming: force Walk/Menu back on so heal isn't blocked by leftover
-	-- rematch dialogue / post-battle control locks.
+	-- Always clear leftover walk/menu locks before the can-heal gate.
+	-- Rematch dialogue / a previous broken outdoor heal can leave these false
+	-- and make Auto Heal look like it "only works once".
+	pcall(_G.F.ensureWalkEnabled)
+	pcall(_G.F.jackSoftAdvanceTrainerChat)
+
 	local trainerSelected = type(_G.jackAutoBattle) == "table"
 		and _G.jackAutoBattle.Trainer
 		and _G.jackAutoBattle.Trainer ~= "Disabled"
-	if trainerSelected then
-		pcall(_G.F.ensureWalkEnabled)
-		pcall(_G.F.jackSoftAdvanceTrainerChat)
+
+	-- Recover from a prior HealthCenter getRoom that left chunk.indoors stuck.
+	local currentChunk = _G.F.safeTableGet(_G._p, "DataManager")
+	currentChunk = type(currentChunk) == "table" and _G.F.safeTableGet(currentChunk, "currentChunk") or nil
+	if type(currentChunk) == "table" and currentChunk.indoors == true then
+		local roomStack = currentChunk.roomStack
+		local stuckFromAutoHeal = type(roomStack) ~= "table" or #roomStack == 0
+		if stuckFromAutoHeal then
+			currentChunk.indoors = false
+			local masterControl = _G.F.safeTableGet(_G._p, "MasterControl")
+			if type(masterControl) == "table" and type(masterControl.SetIndoors) == "function" then
+				pcall(function()
+					masterControl:SetIndoors(false)
+				end)
+			end
+			if type(currentChunk.unbindIndoorCam) == "function" then
+				pcall(function()
+					currentChunk:unbindIndoorCam()
+				end)
+			end
+		end
 	end
 
 	if not force and not _G.F.jackCanAutoHealNow() then
 		return false, "Auto heal conditions are not met."
 	end
 
-	local currentChunk = _G.F.safeTableGet(_G._p, "DataManager")
+	currentChunk = _G.F.safeTableGet(_G._p, "DataManager")
 	currentChunk = type(currentChunk) == "table" and _G.F.safeTableGet(currentChunk, "currentChunk") or nil
 	local chunkData = type(currentChunk) == "table" and _G.F.safeTableGet(currentChunk, "data") or nil
-	local regionData = type(currentChunk) == "table" and _G.F.safeTableGet(currentChunk, "regionData") or nil
-	local blackOutTo = type(regionData) == "table" and regionData.BlackOutTo or nil
-	if not blackOutTo and type(chunkData) == "table" then
-		blackOutTo = chunkData.blackOutTo
-	end
 
-	-- Prefer network heal while Auto Trainer has a target. Outdoor teleport
-	-- unloads the chunk NPC and adds multi-second rematch downtime.
+	-- Prefer local HealMachine1 while outdoors. Never use the HealthCenter
+	-- blackout teleport for Auto Heal (that path left indoors stuck).
 	local canOutdoorHeal = (not force)
 		and (not trainerSelected)
 		and type(chunkData) == "table"
-		and chunkData.HasOutsideHealers
-		and blackOutTo ~= nil
+		and chunkData.HasOutsideHealers == true
 
 	if canOutdoorHeal then
 		if not _G.jackOutdoorHealRunning then
@@ -201,31 +217,51 @@ _G.F.jackPerformOutdoorHeal = function()
 		return false
 	end
 
-	local savedCFrame = nil
-	local character = _G.Player and _G.Player.Character
-	local root = character and character.PrimaryPart
-	if root then
-		savedCFrame = root.CFrame
+	-- Never use the HealthCenter blackout path for Auto Heal.
+	-- getRoom() calls PDS enterRoom and sets indoors/roomStack; destroying the
+	-- room without exitDoor leaves the client indoors and breaks the next heal.
+	-- Match BattleClient's HasOutsideHealers flow: teleport to HealMachine1, heal, return.
+	local map = currentChunk.map
+	local machine = nil
+	if typeof(map) == "Instance" then
+		machine = map:FindFirstChild("HealMachine1") or map:FindFirstChild("HealMachine1", true)
+	elseif type(map) == "table" then
+		machine = map.HealMachine1
+		if not machine and type(map.FindFirstChild) == "function" then
+			machine = map:FindFirstChild("HealMachine1")
+		end
 	end
 
-	local blackOutTo = _G.F.safeTableGet(currentChunk, "regionData")
-	blackOutTo = type(blackOutTo) == "table" and blackOutTo.BlackOutTo or nil
-	if not blackOutTo then
-		local chunkData = _G.F.safeTableGet(currentChunk, "data")
-		blackOutTo = type(chunkData) == "table" and chunkData.blackOutTo or nil
+	local main = nil
+	if typeof(machine) == "Instance" then
+		main = machine:FindFirstChild("Main") or machine:FindFirstChild("Main", true)
+	elseif type(machine) == "table" then
+		main = machine.Main
 	end
-
-	if not blackOutTo then
+	if main and typeof(main) == "Instance" and not main:IsA("BasePart") then
+		main = main:IsA("Model") and main:FindFirstChildWhichIsA("BasePart") or nil
+	end
+	if not main or (typeof(main) == "Instance" and not main:IsA("BasePart")) then
 		local ok, result = _G.F.networkGet("heal", nil, "HealMachine1")
 		return ok and result ~= false
 	end
 
-	local originalChunkId = currentChunk.id
-	-- Always restore Walk after heal. Capturing a prior false left Auto Trainer
-	-- permanently Walk-locked after rematch leftover dialogue.
-	local restoreWalkEnabled = true
+	local savedCFrame = nil
+	local character = _G.Player and _G.Player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root and character then
+		root = character.PrimaryPart
+	end
+	if root then
+		savedCFrame = root.CFrame
+	end
+
 	local utilities = _G.F.safeTableGet(_G._p, "Utilities")
-	local didDisableControls = false
+	local pet = nil
+	local dataManager = _G.F.safeTableGet(_G._p, "DataManager")
+	if type(dataManager) == "table" then
+		pet = dataManager.pet
+	end
 
 	local function restoreAfterHeal()
 		local menu = _G.F.safeTableGet(_G._p, "Menu")
@@ -238,20 +274,39 @@ _G.F.jackPerformOutdoorHeal = function()
 		local masterControl = _G.F.safeTableGet(_G._p, "MasterControl")
 		if type(masterControl) == "table" then
 			masterControl.WalkEnabled = true
+			pcall(function()
+				if type(masterControl.SetIndoors) == "function" then
+					masterControl:SetIndoors(false)
+				end
+			end)
 		end
 
 		pcall(_G.F.ensureWalkEnabled)
 
-		local chat = _G.F.safeTableGet(_G._p, "NPCChat")
-		if type(chat) == "table" and type(chat.manualAdvance) == "function" then
+		if type(currentChunk) == "table" then
+			currentChunk.indoors = false
+		end
+
+		if savedCFrame and type(utilities) == "table" and type(utilities.Teleport) == "function" then
 			pcall(function()
-				chat:manualAdvance()
+				utilities:Teleport(savedCFrame)
+			end)
+		end
+
+		if pet then
+			pcall(function()
+				if type(pet.TeleportBehindMe) == "function" then
+					pet:TeleportBehindMe()
+				end
+				if type(pet.ResumeFollowing) == "function" then
+					pet:ResumeFollowing()
+				end
 			end)
 		end
 
 		if type(utilities) == "table" and type(utilities.FadeIn) == "function" then
 			pcall(function()
-				utilities:FadeIn(1)
+				utilities:FadeIn(0.35)
 			end)
 		end
 	end
@@ -260,7 +315,11 @@ _G.F.jackPerformOutdoorHeal = function()
 		local masterControl = _G.F.safeTableGet(_G._p, "MasterControl")
 		if type(masterControl) == "table" then
 			masterControl.WalkEnabled = false
-			didDisableControls = true
+			pcall(function()
+				if type(masterControl.Stop) == "function" then
+					masterControl:Stop()
+				end
+			end)
 		end
 
 		local menu = _G.F.safeTableGet(_G._p, "Menu")
@@ -273,99 +332,45 @@ _G.F.jackPerformOutdoorHeal = function()
 					menu:fastClose(3)
 				end
 			end)
-			didDisableControls = true
 		end
 
 		if type(utilities) == "table" and type(utilities.FadeOut) == "function" then
 			pcall(function()
-				utilities:FadeOut(1)
+				utilities:FadeOut(0.35)
 			end)
 		end
 
-		task.spawn(_G.F.jackAnnounceAutoHeal)
+		local healCFrame = main.CFrame * CFrame.new(main.Size * Vector3.new(0, -0.5, 0.5) + Vector3.new(0, 3, 3))
 
-		if type(utilities) == "table" and type(utilities.TeleportToSpawnBox) == "function" then
+		if pet then
 			pcall(function()
-				utilities:TeleportToSpawnBox()
+				if type(pet.PauseFollowing) == "function" then
+					pet:PauseFollowing()
+				end
+				if type(pet.Teleport) == "function" and type(utilities) == "table" and type(utilities.GetRandomSpawnBoxCFrame) == "function" then
+					pet:Teleport(utilities:GetRandomSpawnBoxCFrame())
+				end
 			end)
 		end
 
-		if type(currentChunk.unbindIndoorCam) == "function" then
+		if type(utilities) == "table" and type(utilities.Teleport) == "function" then
+			utilities:Teleport(healCFrame)
+		end
+
+		if type(currentChunk.CheckRegion) == "function" then
 			pcall(function()
-				currentChunk:unbindIndoorCam()
-			end)
-		end
-		if type(currentChunk.destroy) == "function" then
-			pcall(function()
-				currentChunk:destroy()
+				currentChunk:CheckRegion(healCFrame.Position)
 			end)
 		end
 
-		-- MrJack settle before loading the blackout / Health Center chunk.
-		task.wait(2)
+		task.wait(0.15)
 
-		local dataManager = _G.F.safeTableGet(_G._p, "DataManager")
-		if type(dataManager) == "table" and type(dataManager.loadChunk) == "function" then
-			local okLoad, loaded = pcall(function()
-				return dataManager:loadChunk(blackOutTo)
-			end)
-			if okLoad and type(loaded) == "table" then
-				currentChunk = loaded
-			else
-				currentChunk = dataManager.currentChunk
-			end
-		end
-
-		if type(currentChunk) ~= "table" then
-			error("Heal chunk failed to load.", 0)
-		end
-
-		local door = type(currentChunk.getDoor) == "function" and currentChunk:getDoor("HealthCenter") or nil
-		local room = type(currentChunk.getRoom) == "function" and currentChunk:getRoom("HealthCenter", door, 1) or nil
-
-		task.wait()
-		local okHealer, healerId = _G.F.networkGet("getHealer", "HealthCenter")
-		if not okHealer or not healerId then
-			task.wait()
-			okHealer, healerId = _G.F.networkGet("getHealer", "HealthCenter")
-		end
-
-		if okHealer and healerId then
-			_G.F.networkGet("heal", "HealthCenter", healerId)
-		else
-			_G.F.networkGet("heal", nil, "HealMachine1")
-		end
-
-		if type(room) == "table" and type(room.Destroy) == "function" then
-			pcall(function()
-				room:Destroy()
-			end)
-		end
-
-		if originalChunkId then
-			if type(currentChunk.destroy) == "function" then
-				pcall(function()
-					currentChunk:destroy()
-				end)
-			end
-
-			dataManager = _G.F.safeTableGet(_G._p, "DataManager")
-			if type(dataManager) == "table" and type(dataManager.loadChunk) == "function" then
-				pcall(function()
-					dataManager:loadChunk(originalChunkId)
-				end)
-			end
-
-			if savedCFrame and type(utilities) == "table" and type(utilities.Teleport) == "function" then
-				pcall(function()
-					utilities:Teleport(savedCFrame)
-				end)
-			end
+		local healOk, healResult = _G.F.networkGet("heal", nil, "HealMachine1")
+		if not healOk or healResult == false then
+			error(tostring(healResult or "HealMachine1 request failed."), 0)
 		end
 	end)
 
-	-- Always restore Menu / walk / fade, even on early failure. Leaving Menu
-	-- disabled makes Auto Trainer stall and Menu.Shop crash on boolean shop data.
 	restoreAfterHeal()
 
 	if not ok then
@@ -550,6 +555,11 @@ _G.F.jackEnsureReadyForTrainer = function()
 	_G.F.jackSetTrainerPhase("healing", "healing")
 	local ok, reason = _G.F.runAutoHealOnce(false)
 	if ok then
+		-- Network heal is synchronous. If the party is already full, continue.
+		if _G.F.isPartyFullHealth() then
+			_G.F.jackSetTrainerPhase("idle", "healed")
+			return true, nil
+		end
 		return false, "healing"
 	end
 	_G.F.jackSetTrainerPhase("idle", reason or "heal_failed")
