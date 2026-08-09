@@ -277,6 +277,12 @@ local MasteryAutomation = (function()
 		_G.disableShowProgressEnabled = snapshot.disableShowProgressEnabled and true or false
 		syncToggle("disableShowProgressToggle", _G.disableShowProgressEnabled)
 
+		_G.skipDialogueEnabled = snapshot.skipDialogueEnabled and true or false
+		syncToggle("skipDialogueToggle", _G.skipDialogueEnabled)
+
+		_G.denyNicknameEnabled = snapshot.denyNicknameEnabled and true or false
+		syncToggle("denyNicknameToggle", _G.denyNicknameEnabled)
+
 		_G.encounterTargetLoomian = tostring(snapshot.encounterTargetLoomian or "")
 
 		if type(_G.F.jackSetAutoMove) == "function" then
