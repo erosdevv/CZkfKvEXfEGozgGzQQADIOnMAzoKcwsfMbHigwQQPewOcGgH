@@ -82,7 +82,9 @@ _G.F.jackClearStuckIndoors = function(chunk)
 
 	currentChunk.indoors = false
 	if type(roomStack) == "table" then
-		table.clear(roomStack)
+		for i = #roomStack, 1, -1 do
+			roomStack[i] = nil
+		end
 	end
 
 	local masterControl = _G.F.safeTableGet(_G._p, "MasterControl")
