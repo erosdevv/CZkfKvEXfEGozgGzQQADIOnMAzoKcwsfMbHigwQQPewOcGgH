@@ -225,9 +225,14 @@ local MasteryAutomation = (function()
 			autoCatchEnabled = _G.autoCatchEnabled,
 			autoRallyEnabled = _G.autoRallyEnabled,
 			autoBattleEnabled = _G.autoBattleEnabled,
+			fastForwardEnabled = _G.fastForwardEnabled,
 			disableShowProgressEnabled = _G.disableShowProgressEnabled,
 			skipDialogueEnabled = _G.skipDialogueEnabled,
 			denyNicknameEnabled = _G.denyNicknameEnabled,
+			denyReassignMoveEnabled = _G.denyReassignMoveEnabled,
+			denySwitchRequestEnabled = _G.denySwitchRequestEnabled,
+			autoPickBestMoveEnabled = _G.autoPickBestMoveEnabled,
+			autoEncounterDelay = _G.autoEncounterDelay,
 			encounterTargetLoomian = _G.encounterTargetLoomian,
 			jackAutoBattleMove = _G.jackAutoBattle and _G.jackAutoBattle.Move or "Disabled",
 			jackAutoBattleTrainer = _G.jackAutoBattle and _G.jackAutoBattle.Trainer or "Disabled",
@@ -283,7 +288,31 @@ local MasteryAutomation = (function()
 		_G.denyNicknameEnabled = snapshot.denyNicknameEnabled and true or false
 		syncToggle("denyNicknameToggle", _G.denyNicknameEnabled)
 
+		_G.denyReassignMoveEnabled = snapshot.denyReassignMoveEnabled and true or false
+		syncToggle("denyReassignMoveToggle", _G.denyReassignMoveEnabled)
+
+		_G.denySwitchRequestEnabled = snapshot.denySwitchRequestEnabled and true or false
+		syncToggle("denySwitchRequestToggle", _G.denySwitchRequestEnabled)
+
+		if snapshot.autoPickBestMoveEnabled ~= nil then
+			_G.autoPickBestMoveEnabled = snapshot.autoPickBestMoveEnabled and true or false
+			syncToggle("autoPickBestMoveToggle", _G.autoPickBestMoveEnabled)
+		end
+
+		if snapshot.autoEncounterDelay ~= nil then
+			_G.autoEncounterDelay = tonumber(snapshot.autoEncounterDelay) or _G.autoEncounterDelay
+			if type(_G.F.setSliderUi) == "function" then
+				pcall(_G.F.setSliderUi, _G.configUi and _G.configUi.encounterDelay, _G.autoEncounterDelay)
+			end
+		end
+
+		if snapshot.fastForwardEnabled ~= nil and type(_G.F.setFastBattleEnabled) == "function" then
+			_G.F.setFastBattleEnabled(snapshot.fastForwardEnabled)
+			syncToggle("fastForwardToggle", snapshot.fastForwardEnabled)
+		end
+
 		_G.encounterTargetLoomian = tostring(snapshot.encounterTargetLoomian or "")
+		_G.masteryPreferSuperEffective = false
 
 		if type(_G.F.jackSetAutoMove) == "function" then
 			_G.F.jackSetAutoMove(snapshot.jackAutoBattleMove or "Disabled")
@@ -444,16 +473,55 @@ local MasteryAutomation = (function()
 				syncToggle("autoRunToggle", false)
 			end
 
-			if type(_G.F.setAutoBattleEnabled) == "function" then
-				_G.F.setAutoBattleEnabled(true)
-				syncToggle("autoBattleToggle", true)
-			elseif type(_G.F.jackSetAutoMove) == "function" then
-				_G.F.jackSetAutoMove("Move 1")
+			-- Prefer best damaging / SE move instead of hard-locking slot 1.
+			_G.autoPickBestMoveEnabled = true
+			_G.masteryPreferSuperEffective = taskEntry.task == "KnockOutEffective"
+
+			if type(_G.F.jackSetAutoMove) == "function" then
+				_G.F.jackSetAutoMove("Move 1") -- fallback slot; resolver overrides
+				if type(_G.F.jackSyncMoveDropdown) == "function" then
+					pcall(_G.F.jackSyncMoveDropdown, "Move 1")
+				end
+			end
+
+			-- Safe-by-default: skip dialogue + mastery reports, but avoid Fast Battle
+			-- unless masteryFastBattle is on (FF is what makes mastery feel too quick/brittle).
+			_G.skipDialogueEnabled = true
+			syncToggle("skipDialogueToggle", true)
+			_G.denyReassignMoveEnabled = true
+			syncToggle("denyReassignMoveToggle", true)
+			_G.denySwitchRequestEnabled = true
+			syncToggle("denySwitchRequestToggle", true)
+			_G.disableShowProgressEnabled = true
+			syncToggle("disableShowProgressToggle", true)
+
+			if _G.masteryFastBattle then
+				if type(_G.F.setAutoBattleEnabled) == "function" then
+					_G.F.setAutoBattleEnabled(true)
+					syncToggle("autoBattleToggle", true)
+				elseif type(_G.F.setFastBattleEnabled) == "function" then
+					_G.F.setFastBattleEnabled(true)
+					syncToggle("fastForwardToggle", true)
+				end
+			else
+				if type(_G.F.setFastBattleEnabled) == "function" then
+					_G.F.setFastBattleEnabled(false)
+					syncToggle("fastForwardToggle", false)
+				end
+				syncToggle("autoBattleToggle", false)
+				_G.autoBattleEnabled = false
 			end
 
 			if wantWild and type(_G.F.setAutoEncounterEnabled) == "function" then
 				_G.F.setAutoEncounterEnabled(true, true)
 				syncToggle("autoEncounterToggle", true)
+				-- Slow encounter cadence while mastering to reduce race crashes.
+				if (tonumber(_G.autoEncounterDelay) or 0) < 2 then
+					_G.autoEncounterDelay = 2
+					if type(_G.F.setSliderUi) == "function" then
+						pcall(_G.F.setSliderUi, _G.configUi and _G.configUi.encounterDelay, 2)
+					end
+				end
 			elseif type(_G.F.setAutoEncounterEnabled) == "function" then
 				_G.F.setAutoEncounterEnabled(false, true)
 				syncToggle("autoEncounterToggle", false)
@@ -669,27 +737,12 @@ local MasteryAutomation = (function()
 		end
 
 		-- Fight / Capture: Farm + Battle loops already run in ui.lua.
-		-- Kick an encounter if idle and wild farming is desired.
+		-- Do not kick encounters here — double-starts race the Farm loop and break battles.
 		local source = api:getSourceMode()
-		local wantWild = source == "Wild" or source == "Both"
-		if wantWild and _G.autoEncounterEnabled and type(_G.F.getCurrentBattle) == "function" then
-			local battle = _G.F.getCurrentBattle()
-			if not battle and type(_G.F.startAutoEncounter) == "function" then
-				local started, startReason = _G.F.startAutoEncounter()
-				if started then
-					setStatus("Encounter started (" .. taskEntry.task .. ")")
-					return true
-				end
-				if startReason and startReason ~= "Battle already active." then
-					setStatus(tostring(startReason))
-				end
-			else
-				setStatus("Battling for " .. MasteryData.formatTask(taskEntry))
-			end
-		elseif source == "Trainers" then
+		if source == "Trainers" then
 			setStatus("Trainer mastery grind: " .. MasteryData.formatTask(taskEntry))
 		else
-			setStatus("Running " .. MasteryData.formatTask(taskEntry))
+			setStatus("Battling for " .. MasteryData.formatTask(taskEntry))
 		end
 
 		return true
@@ -783,12 +836,33 @@ local MasteryAutomation = (function()
 			end
 		})
 
+		_G.configUi.masteryFastBattleToggle = tab:AddToggle({
+			Name = "Mastery Fast Battle (unstable)",
+			Default = _G.masteryFastBattle == true,
+			Color = Color3.fromRGB(220, 90, 90),
+			Callback = function(value)
+				_G.masteryFastBattle = value and true or false
+				if api:isEnabled() then
+					api:applySettingsForTask(nil, nil, { force = true })
+				end
+			end
+		})
+
+		_G.configUi.autoPickBestMoveToggle = tab:AddToggle({
+			Name = "Pick Best Move (type chart)",
+			Default = _G.autoPickBestMoveEnabled ~= false,
+			Color = Color3.fromRGB(90, 190, 255),
+			Callback = function(value)
+				_G.autoPickBestMoveEnabled = value and true or false
+			end
+		})
+
 		_G.configUi.masteryDelay = tab:AddSlider({
 			Name = "Mastery Loop Delay",
-			Min = 0.35,
-			Max = 5,
-			Default = _G.masteryDelay or 1,
-			Increment = 0.05,
+			Min = 0.75,
+			Max = 6,
+			Default = _G.masteryDelay or 2.5,
+			Increment = 0.25,
 			ValueName = "s",
 			Callback = function(value)
 				_G.masteryDelay = value
@@ -899,6 +973,8 @@ local MasteryAutomation = (function()
 		tab:AddSection({ Name = "Notes" })
 		tab:AddLabel("Data: 135 families / 462 tasks from the Loomian Mastery wiki.")
 		tab:AddLabel("Fight tasks need that family in your party. Capture needs its grass/route.")
+		tab:AddLabel("Best Move uses the type chart (SE preferred for KnockOutEffective).")
+		tab:AddLabel("Keep Mastery Fast Battle off unless you want max speed.")
 		tab:AddLabel("Evolutions + Bond stay manual (Mark Done to continue).")
 
 		api:refreshUi()
