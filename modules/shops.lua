@@ -2092,6 +2092,21 @@ _G.F.shouldCatchWildBattle = function(battle)
 		return true
 	end
 
+	-- Auto Mastery Capture: accept any evolutionary stage of the selected family.
+	if _G.autoMasteryEnabled and _G.MasteryAutomation and type(_G.MasteryAutomation.getSelectedFamily) == "function" then
+		local family = _G.MasteryAutomation:getSelectedFamily()
+		local taskEntry = select(1, _G.MasteryAutomation:resolveTask(family))
+		if family and taskEntry and taskEntry.task == "Capture" then
+			local foeName = _G.F.normalizeLoomianSearchName(_G.F.getEncounterFoeSpeciesName(foe))
+			for _, member in ipairs(family.members or {}) do
+				local memberName = _G.F.normalizeLoomianSearchName(member)
+				if foeName ~= "" and memberName ~= "" and (foeName == memberName or string.find(foeName, memberName, 1, true)) then
+					return true
+				end
+			end
+		end
+	end
+
 	if _G.F.isMatchingRoamingLegendaryFoe(battle) then
 		return true
 	end

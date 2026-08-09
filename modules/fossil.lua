@@ -1518,6 +1518,11 @@ _G.F.disableAllFeatures = function()
 	_G.autoBoonaryEnabled = false
 	_G.autoBoonaryBusy = false
 	_G.autoBoonaryTriggered = false
+	if _G.MasteryAutomation then
+		_G.MasteryAutomation:stopAll()
+	else
+		_G.autoMasteryEnabled = false
+	end
 	_G.F.setWallSparkleUmvEnabled(false)
 	_G.F.setUmvMiningRevealEnabled(false)
 	_G.F.setRemoteSparkleMineEnabled(false)
@@ -1867,6 +1872,13 @@ _G.F.collectConfigSnapshot = function()
 		keepSecretAbility = _G.F.getToggleConfigValue(_G.configUi.keepSecretAbilityToggle, _G.keepSecretAbility),
 		keepAll = _G.F.getToggleConfigValue(_G.configUi.keepAllToggle, _G.keepAll),
 		alwaysKeepText = _G.alwaysKeepText,
+		autoMasteryEnabled = _G.F.getToggleConfigValue(_G.configUi.autoMasteryToggle, _G.autoMasteryEnabled),
+		masteryTargetFamily = _G.masteryTargetFamily,
+		masteryTaskPreference = _G.masteryTaskPreference,
+		masterySourceMode = _G.masterySourceMode,
+		masterySkipManual = _G.F.getToggleConfigValue(_G.configUi.masterySkipManualToggle, _G.masterySkipManual ~= false),
+		masteryDelay = _G.masteryDelay,
+		masteryCompletedTasks = _G.masteryCompletedTasks,
 		autoEncounterEnabled = _G.F.getToggleConfigValue(_G.configUi.autoEncounterToggle, _G.autoEncounterEnabled),
 		autoRunEnabled = _G.F.getToggleConfigValue(_G.configUi.autoRunToggle, _G.autoRunEnabled),
 		autoFightCorruptEnabled = _G.F.getToggleConfigValue(_G.configUi.autoFightCorruptToggle, _G.autoFightCorruptEnabled),
@@ -1960,6 +1972,30 @@ _G.F.applyConfigVariables = function(data)
 
 	if data.rallyDelay ~= nil then
 		_G.rallyDelay = tonumber(data.rallyDelay) or _G.rallyDelay
+	end
+
+	if data.masteryTargetFamily ~= nil then
+		_G.masteryTargetFamily = string.gsub(tostring(data.masteryTargetFamily), "^%s*(.-)%s*$", "%1")
+	end
+
+	if data.masteryTaskPreference ~= nil then
+		_G.masteryTaskPreference = tostring(data.masteryTaskPreference)
+	end
+
+	if data.masterySourceMode ~= nil then
+		_G.masterySourceMode = tostring(data.masterySourceMode)
+	end
+
+	if data.masterySkipManual ~= nil then
+		_G.masterySkipManual = _G.F.configBool(data.masterySkipManual, true)
+	end
+
+	if data.masteryDelay ~= nil then
+		_G.masteryDelay = tonumber(data.masteryDelay) or _G.masteryDelay
+	end
+
+	if type(data.masteryCompletedTasks) == "table" then
+		_G.masteryCompletedTasks = data.masteryCompletedTasks
 	end
 
 	if data.keepGleaming ~= nil then
@@ -2198,6 +2234,15 @@ _G.F.applyConfigVariables = function(data)
 		_G.noUnstuckCooldownEnabled = _G.F.configBool(data.noUnstuckCooldownEnabled, false)
 	end
 
+	-- Mastery last so it can re-apply Farm/Catch/Rally orchestration over base flags.
+	if data.autoMasteryEnabled ~= nil then
+		if _G.MasteryAutomation then
+			_G.MasteryAutomation:setEnabled(_G.F.configBool(data.autoMasteryEnabled, false), { silent = true })
+		else
+			_G.autoMasteryEnabled = _G.F.configBool(data.autoMasteryEnabled, false)
+		end
+	end
+
 	return true
 end
 
@@ -2227,6 +2272,24 @@ _G.F.syncConfigUiFromVariables = function()
 	_G.F.setToggleUi(_G.configUi.keepGleamingToggle, _G.keepGleaming)
 	_G.F.setToggleUi(_G.configUi.keepSecretAbilityToggle, _G.keepSecretAbility)
 	_G.F.setToggleUi(_G.configUi.keepAllToggle, _G.keepAll)
+	_G.F.setToggleUi(_G.configUi.autoMasteryToggle, _G.autoMasteryEnabled)
+	_G.F.setToggleUi(_G.configUi.masterySkipManualToggle, _G.masterySkipManual ~= false)
+	_G.F.setSliderUi(_G.configUi.masteryDelay, _G.masteryDelay)
+	if _G.configUi.masteryTaskDropdown and type(_G.configUi.masteryTaskDropdown.Set) == "function" then
+		pcall(function()
+			_G.configUi.masteryTaskDropdown:Set(_G.masteryTaskPreference or "Auto (next)")
+		end)
+	end
+	if _G.configUi.masterySourceDropdown and type(_G.configUi.masterySourceDropdown.Set) == "function" then
+		pcall(function()
+			_G.configUi.masterySourceDropdown:Set(_G.masterySourceMode or "Wild")
+		end)
+	end
+	if _G.MasteryAutomation and type(_G.MasteryAutomation.refreshUi) == "function" then
+		pcall(function()
+			_G.MasteryAutomation:refreshUi()
+		end)
+	end
 	_G.F.setToggleUi(_G.configUi.autoEncounterToggle, _G.autoEncounterEnabled)
 	_G.F.setToggleUi(_G.configUi.autoRunToggle, _G.autoRunEnabled)
 	_G.F.setToggleUi(_G.configUi.autoFightCorruptToggle, _G.autoFightCorruptEnabled)

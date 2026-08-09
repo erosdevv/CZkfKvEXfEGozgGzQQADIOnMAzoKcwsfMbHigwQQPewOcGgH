@@ -26,6 +26,7 @@ _G.EncountersTab = _G.Window:MakeTab({ Name = "Farm", Icon = "sparkles" })
 _G.HuntsTab = _G.Window:MakeTab({ Name = "Hunts", Icon = "crosshair" })
 _G.BattleTab = _G.Window:MakeTab({ Name = "Battle", Icon = "swords" })
 _G.RallyTab = _G.Window:MakeTab({ Name = "Rally", Icon = "users" })
+_G.MasteryTab = _G.Window:MakeTab({ Name = "Mastery", Icon = "book-open" })
 _G.StorageTab = _G.Window:MakeTab({ Name = "Storage", Icon = "archive" })
 _G.FossilTab = _G.Window:MakeTab({ Name = "Fossil", Icon = "bone" })
 _G.ArcadeTab = _G.Window:MakeTab({ Name = "Arcade", Icon = "gamepad-2" })
@@ -697,6 +698,14 @@ _G.RallyTab:AddButton({
 		_G.F.refreshRallyUI()
 	end
 })
+
+do
+	local mastery = _G.MasteryAutomation or (getgenv and getgenv().MasteryAutomation)
+	if not mastery then
+		error("[LLSPLOIT] MasteryAutomation was not exported by modules/mastery.lua")
+	end
+	mastery:attachUi(_G.MasteryTab)
+end
 
 
 local informationBoonarySection = _G.StorageTab:AddSection({ Name = "Boonary Storage" })
@@ -1626,7 +1635,7 @@ task.spawn(function()
 	}
 
 	while _G.uiAlive do
-		if _G.autoRallyEnabled then
+		if _G.autoRallyEnabled and not _G.autoMasteryEnabled then
 			local didWork, reason
 			local ok, err = pcall(function()
 				didWork, reason = _G.F.runAutoRally()
@@ -1649,6 +1658,36 @@ task.spawn(function()
 			task.wait(_G.rallyDelay)
 		else
 			task.wait(0.2)
+		end
+	end
+end)
+
+task.spawn(function()
+	local lastNoticeAt = 0
+	local quietReasons = {
+		disabled = true,
+		manual = true,
+		["Battle already active."] = true,
+		["No rallied Loomians waiting."] = true,
+	}
+
+	while _G.uiAlive do
+		if _G.autoMasteryEnabled and _G.MasteryAutomation then
+			local didWork, reason
+			local ok, err = pcall(function()
+				didWork, reason = _G.MasteryAutomation:runCycle()
+			end)
+
+			if not ok then
+				warn("[Auto Mastery] " .. tostring(err))
+			elseif not didWork and reason and not quietReasons[tostring(reason)] and os.clock() - lastNoticeAt >= 10 then
+				lastNoticeAt = os.clock()
+				warn("[Auto Mastery] " .. tostring(reason))
+			end
+
+			task.wait(tonumber(_G.masteryDelay) or 1)
+		else
+			task.wait(0.25)
 		end
 	end
 end)

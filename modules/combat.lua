@@ -2606,6 +2606,19 @@ _G.F.installJackStyleGameplayHooks = function()
 			_G.showProgressHookOriginal = mastery.showProgressUpdate
 		end
 		mastery.showProgressUpdate = function(...)
+			local args = { ... }
+			-- Always feed MasteryAutomation even when the report UI is suppressed.
+			pcall(function()
+				local automation = _G.MasteryAutomation
+				if type(automation) == "table" and type(automation.onProgressUpdate) == "function" then
+					-- args[1] may be self; prefer the first table payload.
+					local update = args[1]
+					if type(update) ~= "table" and type(args[2]) == "table" then
+						update = args[2]
+					end
+					automation:onProgressUpdate(update)
+				end
+			end)
 			_G.F.syncJackMiscSettings()
 			if _G.jackMiscSettings.NoProgress or _G.disableShowProgressEnabled then
 				return
