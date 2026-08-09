@@ -424,15 +424,47 @@ local MasteryAutomation = (function()
 			return nil
 		end
 		if type(value) == "number" then
-			-- Loomipedia id — map via MasteryData.FAMILIES order if possible.
-			local index = math.floor(value)
-			if MasteryData.FAMILIES and MasteryData.FAMILIES[index] then
-				return MasteryData.FAMILIES[index].base
+			-- Species / Loomipedia id from the game.
+			if type(_G.F) == "table" and type(_G.F.getSpeciesNameFromId) == "function" then
+				local speciesName = _G.F.getSpeciesNameFromId(value)
+				if speciesName then
+					local family = MasteryData.getFamily(speciesName)
+					if family then
+						return family.base
+					end
+				end
 			end
 			return nil
 		end
 		local family = MasteryData.getFamily(tostring(value))
 		return family and family.base or nil
+	end
+
+	local function resolveFamilyFromMembers(members)
+		if type(members) ~= "table" then
+			return nil
+		end
+		for _, entry in ipairs(members) do
+			local speciesId = entry
+			if type(entry) == "table" then
+				speciesId = entry[1] or entry.id or entry.species or entry.speciesId
+			end
+			local familyBase = resolveFamilyBase(speciesId)
+			if familyBase then
+				return familyBase
+			end
+		end
+		return nil
+	end
+
+	local function sanitizeTaskDescription(text)
+		text = tostring(text or "")
+		text = text:gsub("%%ICONS%%", " ")
+		text = text:gsub("%%s", " ")
+		text = text:gsub("%[EMPTY%]", " ")
+		text = text:gsub("_+", " ")
+		text = text:gsub("%s+", " ")
+		return trim(text)
 	end
 
 	local function ensureLiveProgressBucket(familyBase)
@@ -537,6 +569,118 @@ local MasteryAutomation = (function()
 			at = os.clock(),
 		}
 		return true
+	end
+
+	-- Game mastery reports are tagged arrays, not named tables:
+	--   report[1] = { currentMP, level, levelStartMP, levelEndMP }
+	--   { "ico", iconMap }
+	--   { "fam", { {speciesId, unlocked}, ... }, medals }
+	--   { "evt", description, oldProgress, newProgress, goal, mpReward }
+	--   { "mdl", ?, newMedals }
+	--   { "lvl" | "add" | "mp" | "rwd", ... }
+	function api:ingestMasteryReport(report, opts)
+		opts = opts or {}
+		if type(report) ~= "table" then
+			return 0
+		end
+
+		-- Detect tagged report: first row is a numeric tuple, or any row starts with fam/evt/ico.
+		local looksTagged = false
+		local header = report[1]
+		if type(header) == "table"
+			and type(header[1]) == "number"
+			and type(header[2]) == "number"
+			and #header >= 2
+		then
+			looksTagged = true
+		end
+		if not looksTagged then
+			for _, row in ipairs(report) do
+				if type(row) == "table" and (row[1] == "fam" or row[1] == "evt" or row[1] == "ico") then
+					looksTagged = true
+					break
+				end
+			end
+		end
+		if not looksTagged then
+			return 0
+		end
+
+		local found = 0
+		local activeFamily = opts.defaultFamily
+		local source = opts.source or "masteryReport"
+
+		for _, row in ipairs(report) do
+			if type(row) == "table" then
+				local tag = row[1]
+				if tag == "fam" then
+					activeFamily = resolveFamilyFromMembers(row[2]) or activeFamily or opts.defaultFamily
+				elseif tag == "evt" then
+					local description = sanitizeTaskDescription(row[2])
+					local oldProgress = tonumber(row[3])
+					local newProgress = tonumber(row[4])
+					local goal = tonumber(row[5])
+					local taskKey = resolveTaskKey(description) or opts.defaultTask
+					local familyBase = activeFamily or opts.defaultFamily
+					if familyBase and taskKey and newProgress ~= nil then
+						local done = goal ~= nil and goal > 0 and newProgress >= goal
+						if recordParsedProgress(familyBase, taskKey, newProgress, goal, done, source .. ":evt") then
+							found = found + 1
+						end
+						if done and oldProgress ~= nil and goal ~= nil and oldProgress < goal then
+							_G.masteryLastParsedProgress = _G.masteryLastParsedProgress or {}
+							_G.masteryLastParsedProgress.justCompleted = true
+							_G.masteryLastParsedProgress.old = oldProgress
+						end
+					elseif familyBase and opts.defaultTask and newProgress ~= nil and not resolveTaskKey(description) then
+						local done = goal ~= nil and goal > 0 and newProgress >= goal
+						if recordParsedProgress(familyBase, opts.defaultTask, newProgress, goal, done, source .. ":evtDefault") then
+							found = found + 1
+						end
+					end
+				end
+			end
+		end
+
+		return found
+	end
+
+	function api:ingestLoomianMasteryList(list, opts)
+		opts = opts or {}
+		if type(list) ~= "table" then
+			return 0
+		end
+
+		local found = 0
+		local source = opts.source or "getLMastery"
+		for _, entry in ipairs(list) do
+			if type(entry) == "table" then
+				local members = entry[1]
+				local tasks = entry[4]
+				if members == nil and entry.members then
+					members = entry.members
+					tasks = entry.tasks or entry.events or entry.list
+				end
+				local familyBase = resolveFamilyFromMembers(members) or opts.defaultFamily
+				if familyBase and type(tasks) == "table" then
+					for _, taskRow in ipairs(tasks) do
+						if type(taskRow) == "table" then
+							local description = sanitizeTaskDescription(taskRow[1] or taskRow.desc or taskRow.description)
+							local current = tonumber(taskRow[2] or taskRow.current or taskRow.progress)
+							local goal = tonumber(taskRow[3] or taskRow.goal or taskRow.max)
+							local taskKey = resolveTaskKey(description)
+							if taskKey and current ~= nil then
+								local done = goal ~= nil and goal > 0 and current >= goal
+								if recordParsedProgress(familyBase, taskKey, current, goal, done, source) then
+									found = found + 1
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		return found
 	end
 
 	-- Recursively walk game payloads for family/task/progress triples.
@@ -699,7 +843,13 @@ local MasteryAutomation = (function()
 			return nil
 		end
 
+		-- Real game APIs (from Menu.mastery):
+		--   getLMastery -> Loomian Mastery task list
+		--   getOMastery / getTMastery -> overall / trainer mastery level
 		local probes = {
+			{ "getLMastery" },
+			{ "getOMastery" },
+			{ "getTMastery" },
 			{ "getMastery" },
 			{ "getLoomianMastery" },
 			{ "masteryProgress" },
@@ -710,6 +860,7 @@ local MasteryAutomation = (function()
 			{ "getMasteryInfo" },
 		}
 		if family then
+			table.insert(probes, { "getLMastery", family.base })
 			table.insert(probes, { "getMastery", family.base })
 			table.insert(probes, { "getLoomianMastery", family.base })
 			table.insert(probes, { "getMasteryProgress", family.base })
@@ -731,10 +882,40 @@ local MasteryAutomation = (function()
 			end
 			if ok and result ~= nil then
 				_G.masteryServerProgress = result
-				api:ingestProgressPayload(result, {
-					source = "PDS:" .. action,
-					defaultFamily = family and family.base or nil,
-				})
+				local found = 0
+				if action == "getLMastery" then
+					-- PDS may return (list, extra) — pdsGet usually yields the first value,
+					-- but tolerate { list, extra } wrapping.
+					local list = result
+					if type(result) == "table" and type(result[1]) == "table" and result[1][1] == nil and result[1].members == nil then
+						-- Already a list of family rows.
+						list = result
+					elseif type(result) == "table" and type(result[1]) == "table" and type(result[1][1]) == "table" then
+						list = result
+					end
+					found = api:ingestLoomianMasteryList(list, {
+						source = "PDS:getLMastery",
+						defaultFamily = family and family.base or nil,
+					})
+					-- Also try second return if pdsGet packed multiples (rare).
+					if found == 0 and type(result) == "table" and result[1] ~= nil and result[2] ~= nil then
+						found = api:ingestLoomianMasteryList(result[1], {
+							source = "PDS:getLMastery#1",
+							defaultFamily = family and family.base or nil,
+						})
+					end
+				else
+					found = api:ingestMasteryReport(result, {
+						source = "PDS:" .. action,
+						defaultFamily = family and family.base or nil,
+					})
+					if found == 0 then
+						api:ingestProgressPayload(result, {
+							source = "PDS:" .. action,
+							defaultFamily = family and family.base or nil,
+						})
+					end
+				end
 				return result
 			end
 		end
@@ -831,27 +1012,42 @@ local MasteryAutomation = (function()
 		local family = api:getSelectedFamily()
 		local taskEntry = select(1, api:resolveTask(family))
 		local found = 0
-
-		-- Ingest primary payload and any extra args the game passed.
-		found = found + api:ingestProgressPayload(update, {
+		local ingestOpts = {
 			source = "showProgressUpdate",
 			defaultFamily = family and family.base or nil,
 			defaultTask = taskEntry and taskEntry.task or nil,
-		})
-		for index, extra in ipairs(extras) do
-			found = found + api:ingestProgressPayload(extra, {
-				source = "showProgressUpdate#" .. tostring(index + 1),
-				defaultFamily = family and family.base or nil,
-				defaultTask = taskEntry and taskEntry.task or nil,
-			})
+		}
+
+		-- Hook receives mastery:showProgressUpdate(report, embedded)
+		-- so args are often: self/masteryModule, report, bool.
+		local candidates = { update }
+		for _, extra in ipairs(extras) do
+			table.insert(candidates, extra)
+		end
+
+		for index, candidate in ipairs(candidates) do
+			if type(candidate) == "table" then
+				local opts = {
+					source = ingestOpts.source .. "#" .. tostring(index),
+					defaultFamily = ingestOpts.defaultFamily,
+					defaultTask = ingestOpts.defaultTask,
+				}
+				local tagged = api:ingestMasteryReport(candidate, opts)
+				if tagged > 0 then
+					found = found + tagged
+				else
+					found = found + api:ingestProgressPayload(candidate, opts)
+				end
+			end
 		end
 
 		-- If the game sent a bare list of numbers for the active task, keep last.
 		if found == 0 and type(update) == "table" and family and taskEntry then
 			-- Common pattern: { current, max } or { [1]=current, [2]=max }
+			-- Skip if this looks like the mastery module / tagged report header.
 			local c = tonumber(update[1] or update.current or update.progress)
 			local g = tonumber(update[2] or update.max or update.goal)
-			if c ~= nil then
+			if c ~= nil and type(update[1]) ~= "table" and update.showProgressUpdate == nil then
 				recordParsedProgress(family.base, taskEntry.task, c, g, nil, "positional")
 				found = found + 1
 			end
