@@ -128,14 +128,57 @@ _G.F.jackForceHealControls = function()
 	pcall(_G.F.jackClearStuckIndoors)
 end
 
+-- Matching working healparty scripts: any live Battle.currentBattle means
+-- do NOT heal. Healing mid-battle flags anticheat and breaks subsequent heals.
+_G.F.jackHasBattleCurrent = function()
+	if not _G.F.ensureP() then
+		return false
+	end
+
+	local battleModule = _G.F.safeTableGet(_G._p, "Battle")
+	local battle = type(battleModule) == "table" and _G.F.safeTableGet(battleModule, "currentBattle") or nil
+	if type(battle) ~= "table" then
+		-- Also check BattleClient leftovers.
+		if type(_G.F.getCurrentBattle) == "function" then
+			local ok, other = pcall(_G.F.getCurrentBattle)
+			battle = ok and other or nil
+		end
+	end
+	if type(battle) ~= "table" then
+		return false
+	end
+
+	local ended = false
+	local done = false
+	pcall(function()
+		ended = battle.ended == true
+		done = battle.done == true
+	end)
+	if ended or done then
+		if type(battleModule) == "table" then
+			pcall(function()
+				battleModule.currentBattle = nil
+			end)
+		end
+		return false
+	end
+
+	return true
+end
+
+_G.F.jackIsInActiveBattle = function()
+	return _G.F.jackHasBattleCurrent() == true
+end
+
 _G.F.jackAutoHealBlockReason = function()
 	if not _G.F.ensureP() then
 		return "Hook is not ready."
 	end
-	if _G.jackOutdoorHealRunning then
+	if _G.jackOutdoorHealRunning or _G.jackHealPartyRunning then
 		return "Outdoor heal in progress."
 	end
-	if _G.F.jackGetBattle() then
+	-- Anticheat: never heal while Battle.currentBattle is set.
+	if _G.F.jackHasBattleCurrent() then
 		return "In battle."
 	end
 	if _G.F.jackIsLoomianCareDisabled() then
@@ -161,6 +204,91 @@ _G.F.jackAutoHealBlockReason = function()
 	return nil
 end
 
+-- Port of working healparty(): getRoom('HealthCenter', nil, 1) on the current
+-- chunk, retry getHealer up to 10s, heal, Destroy room. Never call this while
+-- Battle.currentBattle is set — that flags anticheat.
+_G.F.jackHealParty = function()
+	if not _G.F.ensureP() then
+		return false, "Hook is not ready."
+	end
+
+	if _G.F.jackHasBattleCurrent() then
+		return false, "still in a battle"
+	end
+
+	local dataManager = _G.F.safeTableGet(_G._p, "DataManager")
+	local chunk = type(dataManager) == "table" and _G.F.safeTableGet(dataManager, "currentChunk") or nil
+	if type(chunk) ~= "table" or type(chunk.getRoom) ~= "function" then
+		return false, "No current chunk."
+	end
+
+	local room = nil
+	local okRoom, roomOrErr = pcall(function()
+		-- Working scripts pass nil door — do not call getDoor first (Spot1).
+		return chunk:getRoom("HealthCenter", nil, 1)
+	end)
+	if not okRoom then
+		return false, tostring(roomOrErr)
+	end
+	room = roomOrErr
+
+	local function destroyRoom()
+		if room == nil then
+			return
+		end
+		pcall(function()
+			if type(room) == "table" and type(room.Destroy) == "function" then
+				room:Destroy()
+			elseif typeof(room) == "Instance" then
+				room:Destroy()
+			end
+		end)
+		room = nil
+		pcall(_G.F.jackClearStuckIndoors, chunk)
+	end
+
+	-- Bail if a battle started while getRoom was yielding.
+	if _G.F.jackHasBattleCurrent() then
+		destroyRoom()
+		return false, "still in a battle"
+	end
+
+	local healer = nil
+	local started = os.clock()
+	repeat
+		if _G.F.jackHasBattleCurrent() then
+			destroyRoom()
+			return false, "still in a battle"
+		end
+		local okHealer, healerId = _G.F.networkGet("getHealer", "HealthCenter")
+		if okHealer and healerId then
+			healer = healerId
+		else
+			task.wait()
+		end
+	until healer or (os.clock() - started) > 10
+
+	if not healer then
+		destroyRoom()
+		return false, "no healer"
+	end
+
+	if _G.F.jackHasBattleCurrent() then
+		destroyRoom()
+		return false, "still in a battle"
+	end
+
+	local okHeal, healResult = _G.F.networkGet("heal", "HealthCenter", healer)
+	destroyRoom()
+	_G.F.jackForceHealControls()
+
+	if not okHeal or healResult == false then
+		return false, tostring(healResult or "heal failed")
+	end
+
+	return true, healResult
+end
+
 _G.F.runAutoHealOnce = function(force)
 	if not _G.F.ensureP() then
 		return false, "Hook is not ready."
@@ -170,18 +298,16 @@ _G.F.runAutoHealOnce = function(force)
 		return true, "Party already at full health."
 	end
 
-	-- UI ticks during an outdoor blackout heal; don't fail the gate noisily.
-	if _G.jackOutdoorHealRunning then
+	if _G.jackOutdoorHealRunning or _G.jackHealPartyRunning then
 		return true, "Outdoor heal in progress."
 	end
 
-	-- Always clear leftover Walk/Menu/indoors locks before Jack's can-heal gate.
-	-- Prior failed outdoor heals (and rematch dialogue) can leave these stuck.
-	_G.F.jackForceHealControls()
+	-- Anticheat: never start a heal while Battle.currentBattle exists.
+	if _G.F.jackHasBattleCurrent() then
+		return false, "In battle."
+	end
 
-	local trainerSelected = type(_G.jackAutoBattle) == "table"
-		and _G.jackAutoBattle.Trainer
-		and _G.jackAutoBattle.Trainer ~= "Disabled"
+	_G.F.jackForceHealControls()
 
 	if not force and not _G.F.jackCanAutoHealNow() then
 		_G.F.jackForceHealControls()
@@ -190,48 +316,48 @@ _G.F.runAutoHealOnce = function(force)
 		end
 	end
 
-	local dataManager = _G.F.safeTableGet(_G._p, "DataManager")
-	local currentChunk = type(dataManager) == "table" and _G.F.safeTableGet(dataManager, "currentChunk") or nil
-	local chunkData = type(currentChunk) == "table" and _G.F.safeTableGet(currentChunk, "data") or nil
-	local regionData = type(currentChunk) == "table" and _G.F.safeTableGet(currentChunk, "regionData") or nil
-	local blackOutTo = type(regionData) == "table" and regionData.BlackOutTo or nil
-	if not blackOutTo and type(chunkData) == "table" then
-		blackOutTo = chunkData.blackOutTo
+	-- Re-check battle after unlocking controls (rematch can start mid-tick).
+	if _G.F.jackHasBattleCurrent() then
+		return false, "In battle."
 	end
 
-	-- Jack Auto Heal[Outdoor Only]:
-	--   HasOutsideHealers + blackOutTo -> HealthCenter blackout heal
-	--   else -> Network:get("heal", nil, "HealMachine1")
-	local canOutdoorHeal = (not force)
-		and (not trainerSelected)
-		and type(chunkData) == "table"
-		and chunkData.HasOutsideHealers
-		and blackOutTo ~= nil
+	_G.jackHealPartyRunning = true
+	_G.jackOutdoorHealRunning = true
+	task.spawn(function()
+		local healed, reason = false, nil
+		local ok, err = pcall(function()
+			healed, reason = _G.F.jackHealParty()
+		end)
+		_G.jackHealPartyRunning = false
+		_G.jackOutdoorHealRunning = false
+		_G.F.jackForceHealControls()
 
-	if canOutdoorHeal then
-		if not _G.jackOutdoorHealRunning then
-			_G.jackOutdoorHealRunning = true
-			task.spawn(function()
-				local ok, err = pcall(_G.F.jackPerformOutdoorHeal)
-				_G.jackOutdoorHealRunning = false
-				_G.F.jackForceHealControls()
-				if not ok then
-					warn("[Auto Heal] " .. tostring(err))
-				elseif err == false then
-					warn("[Auto Heal] Outdoor heal failed.")
-				end
-			end)
+		if not ok then
+			warn("[Auto Heal] " .. tostring(err))
+			healed = false
+			reason = tostring(err)
 		end
-		return true, "Outdoor heal started."
-	end
 
-	local ok, result = _G.F.networkGet("heal", nil, "HealMachine1")
-	_G.F.jackForceHealControls()
-	if ok and result ~= false then
-		return true, result
-	end
+		if healed then
+			return
+		end
 
-	return false, tostring(result or "Heal request failed.")
+		-- Never fallback-heal in battle (anticheat). Quiet battle skips.
+		if reason == "still in a battle" or _G.F.jackHasBattleCurrent() then
+			return
+		end
+
+		if _G.F.isPartyFullHealth() then
+			return
+		end
+
+		local netOk, netResult = _G.F.networkGet("heal", nil, "HealMachine1")
+		if not netOk or netResult == false then
+			warn("[Auto Heal] " .. tostring(reason or netResult or "Heal failed."))
+		end
+	end)
+
+	return true, "Heal started."
 end
 
 _G.F.jackIsLoomianCareDisabled = function()
@@ -267,190 +393,9 @@ _G.F.jackAnnounceAutoHeal = function()
 	end)
 end
 
--- Port of Jacks_dis.lua func_926e4a4e outdoor branch.
+-- Keep name for older callers; outdoor blackout path removed (Spot1 / anticheat).
 _G.F.jackPerformOutdoorHeal = function()
-	if not _G.F.ensureP() then
-		return false
-	end
-
-	local dataManager = _G.F.safeTableGet(_G._p, "DataManager")
-	local currentChunk = type(dataManager) == "table" and _G.F.safeTableGet(dataManager, "currentChunk") or nil
-	if type(currentChunk) ~= "table" then
-		return false
-	end
-
-	local regionData = _G.F.safeTableGet(currentChunk, "regionData")
-	local blackOutTo = type(regionData) == "table" and regionData.BlackOutTo or nil
-	if not blackOutTo then
-		local chunkData = _G.F.safeTableGet(currentChunk, "data")
-		blackOutTo = type(chunkData) == "table" and chunkData.blackOutTo or nil
-	end
-
-	if not blackOutTo then
-		local ok, result = _G.F.networkGet("heal", nil, "HealMachine1")
-		return ok and result ~= false
-	end
-
-	local originalChunkId = currentChunk.id
-	local savedCFrame = nil
-	local character = _G.Player and (_G.Player.Character or _G.Player.character)
-	local root = character and (character.PrimaryPart or character:FindFirstChild("HumanoidRootPart"))
-	if root then
-		savedCFrame = root.CFrame
-	end
-
-	local function restoreAfterHeal()
-		pcall(_G.F.jackClearStuckIndoors)
-
-		local menu = _G.F.safeTableGet(_G._p, "Menu")
-		if type(menu) == "table" and type(menu.enable) == "function" then
-			pcall(function()
-				menu:enable()
-			end)
-		end
-
-		local chat = _G.F.safeTableGet(_G._p, "NPCChat")
-		if type(chat) == "table" and type(chat.manualAdvance) == "function" then
-			pcall(function()
-				chat:manualAdvance()
-			end)
-		end
-
-		_G.F.callUtilities("FadeIn", 1)
-
-		local masterControl = _G.F.safeTableGet(_G._p, "MasterControl")
-		if type(masterControl) == "table" then
-			masterControl.WalkEnabled = true
-			pcall(function()
-				if type(masterControl.SetIndoors) == "function" then
-					masterControl:SetIndoors(false)
-				end
-			end)
-		end
-		pcall(_G.F.ensureWalkEnabled)
-		pcall(_G.F.jackClearStuckIndoors)
-	end
-
-	local ok, err = pcall(function()
-		local masterControl = _G.F.safeTableGet(_G._p, "MasterControl")
-		if type(masterControl) == "table" then
-			masterControl.WalkEnabled = false
-		end
-
-		local menu = _G.F.safeTableGet(_G._p, "Menu")
-		if type(menu) == "table" then
-			pcall(function()
-				if type(menu.disable) == "function" then
-					menu:disable()
-				end
-				if type(menu.fastClose) == "function" then
-					menu:fastClose(3)
-				end
-			end)
-		end
-
-		_G.F.callUtilities("FadeOut", 1)
-		task.spawn(_G.F.jackAnnounceAutoHeal)
-		_G.F.callUtilities("TeleportToSpawnBox")
-
-		if type(currentChunk.unbindIndoorCam) == "function" then
-			pcall(function()
-				currentChunk:unbindIndoorCam()
-			end)
-		end
-		if type(currentChunk.destroy) == "function" then
-			pcall(function()
-				currentChunk:destroy()
-			end)
-		end
-
-		-- Jack waits 2s after destroy before loading the blackout chunk.
-		task.wait(2)
-
-		dataManager = _G.F.safeTableGet(_G._p, "DataManager")
-		if type(dataManager) ~= "table" or type(dataManager.loadChunk) ~= "function" then
-			error("DataManager.loadChunk is not ready.", 0)
-		end
-
-		local okLoad, loaded = pcall(function()
-			return dataManager:loadChunk(blackOutTo)
-		end)
-		if okLoad and type(loaded) == "table" then
-			currentChunk = loaded
-		else
-			currentChunk = dataManager.currentChunk
-		end
-		if type(currentChunk) ~= "table" then
-			error("Heal chunk failed to load.", 0)
-		end
-
-		local door = type(currentChunk.getDoor) == "function" and currentChunk:getDoor("HealthCenter") or nil
-		local room = nil
-		if type(currentChunk.getRoom) == "function" then
-			local okRoom, roomOrErr = pcall(function()
-				return currentChunk:getRoom("HealthCenter", door, 1)
-			end)
-			if okRoom then
-				room = roomOrErr
-			else
-				warn("[Auto Heal] getRoom failed: " .. tostring(roomOrErr))
-			end
-		end
-
-		task.wait()
-		local okHealer, healerId = _G.F.networkGet("getHealer", "HealthCenter")
-		if not okHealer or not healerId then
-			task.wait()
-			okHealer, healerId = _G.F.networkGet("getHealer", "HealthCenter")
-		end
-
-		if okHealer and healerId then
-			_G.F.networkGet("heal", "HealthCenter", healerId)
-		else
-			_G.F.networkGet("heal", nil, "HealMachine1")
-		end
-
-		if type(room) == "table" and type(room.Destroy) == "function" then
-			pcall(function()
-				room:Destroy()
-			end)
-		elseif typeof(room) == "Instance" then
-			pcall(function()
-				room:Destroy()
-			end)
-		end
-		pcall(_G.F.jackClearStuckIndoors, currentChunk)
-
-		if originalChunkId then
-			if type(currentChunk.destroy) == "function" then
-				pcall(function()
-					currentChunk:destroy()
-				end)
-			end
-
-			dataManager = _G.F.safeTableGet(_G._p, "DataManager")
-			if type(dataManager) == "table" and type(dataManager.loadChunk) == "function" then
-				pcall(function()
-					dataManager:loadChunk(originalChunkId)
-				end)
-			end
-
-			if savedCFrame then
-				_G.F.callUtilities("Teleport", savedCFrame)
-			end
-		end
-	end)
-
-	-- Always restore Menu / walk / fade like Jack's tail (even on failure).
-	restoreAfterHeal()
-	_G.jackOutdoorHealRunning = false
-
-	if not ok then
-		warn("[Auto Heal] " .. tostring(err))
-		return false
-	end
-
-	return true
+	return _G.F.jackHealParty()
 end
 
 _G.jackAutoBattle = _G.jackAutoBattle or { Move = "Disabled", Trainer = "Disabled" }
@@ -492,18 +437,29 @@ _G.F.jackGetBattle = function()
 
 	local battleModule = _G.F.safeTableGet(_G._p, "Battle")
 	local battle = type(battleModule) == "table" and _G.F.safeTableGet(battleModule, "currentBattle") or nil
-	if type(battle) == "table" and not battle.ended and not battle.done then
+	if type(battle) == "table" and battle.ended ~= true and battle.done ~= true then
 		return battle
 	end
 
-	return _G.F.getCurrentBattle()
+	battle = _G.F.getCurrentBattle()
+	if type(battle) == "table" and (battle.ended == true or battle.done == true) then
+		return nil
+	end
+
+	return battle
 end
 
 _G.F.jackHasBattleGuiInstance = function()
-	local player = _G.Player
-	local playerGui = player and player:FindFirstChildOfClass("PlayerGui") or nil
-	local mainGui = playerGui and playerGui:FindFirstChild("MainGui") or nil
-	return mainGui and mainGui:FindFirstChild("BattleGui", true) or nil
+	local ok, gui = pcall(function()
+		local player = _G.Player
+		local playerGui = player and player:FindFirstChildOfClass("PlayerGui") or nil
+		local mainGui = playerGui and playerGui:FindFirstChild("MainGui") or nil
+		return mainGui and mainGui:FindFirstChild("BattleGui", true) or nil
+	end)
+	if ok then
+		return gui
+	end
+	return nil
 end
 
 _G.F.jackGetTrainerRuntime = function()

@@ -112,12 +112,19 @@ end)
 
 local function MakeDraggable(DragPoint, Main)
 	pcall(function()
-		local Dragging, DragInput, MousePos, FramePos = false
+		local Dragging, DragInput, MousePos, FramePos = false, nil, nil, nil
 		AddConnection(DragPoint.InputBegan, function(Input)
 			if Input.UserInputType == Enum.UserInputType.MouseButton1 then
+				local okPos, pos = pcall(function()
+					return Main and Main.Position
+				end)
+				if not okPos or typeof(pos) ~= "UDim2" then
+					return
+				end
+
 				Dragging = true
 				MousePos = Input.Position
-				FramePos = Main.Position
+				FramePos = pos
 
 				Input.Changed:Connect(function()
 					if Input.UserInputState == Enum.UserInputState.End then
@@ -132,10 +139,16 @@ local function MakeDraggable(DragPoint, Main)
 			end
 		end)
 		AddConnection(UserInputService.InputChanged, function(Input)
-			if Input == DragInput and Dragging then
+			if Input == DragInput and Dragging and FramePos ~= nil and MousePos ~= nil then
 				local Delta = Input.Position - MousePos
-				--TweenService:Create(Main, TweenInfo.new(0.05, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Position  = UDim2.new(FramePos.X.Scale,FramePos.X.Offset + Delta.X, FramePos.Y.Scale, FramePos.Y.Offset + Delta.Y)}):Play()
-				Main.Position  = UDim2.new(FramePos.X.Scale,FramePos.X.Offset + Delta.X, FramePos.Y.Scale, FramePos.Y.Offset + Delta.Y)
+				pcall(function()
+					Main.Position = UDim2.new(
+						FramePos.X.Scale,
+						FramePos.X.Offset + Delta.X,
+						FramePos.Y.Scale,
+						FramePos.Y.Offset + Delta.Y
+					)
+				end)
 			end
 		end)
 	end)

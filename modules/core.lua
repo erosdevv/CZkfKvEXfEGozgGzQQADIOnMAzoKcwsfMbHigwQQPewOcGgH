@@ -350,9 +350,11 @@ end
 
 _G.F.getContainerCurrentBattle = function(container)
 	local battle = _G.F.safeTableGet(container, "currentBattle")
-	if _G.F.isBattleEnded(battle) then
+	if type(battle) == "table" and (battle.ended == true or battle.done == true) then
 		_G.F.safeTableSet(container, "currentBattle", nil)
-		_G.fastForwardBattles[battle] = nil
+		if type(_G.fastForwardBattles) == "table" then
+			_G.fastForwardBattles[battle] = nil
+		end
 		return nil
 	end
 
