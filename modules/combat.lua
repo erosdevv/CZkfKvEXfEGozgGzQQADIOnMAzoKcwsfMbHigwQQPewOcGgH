@@ -128,6 +128,37 @@ _G.F.jackForceHealControls = function()
 	pcall(_G.F.jackClearStuckIndoors)
 end
 
+_G.F.jackIsInActiveBattle = function()
+	-- Heal must not run mid-fight, but leftover currentBattle objects with
+	-- done/ended unset (or done=true without ended) used to block forever.
+	local battle = nil
+	if type(_G.F.jackGetBattle) == "function" then
+		battle = _G.F.jackGetBattle()
+	end
+	if type(battle) ~= "table" and type(_G.F.getCurrentBattle) == "function" then
+		battle = _G.F.getCurrentBattle()
+	end
+	if type(battle) ~= "table" then
+		return false
+	end
+
+	if battle.ended == true or battle.done == true then
+		return false
+	end
+
+	-- Ghost battles: no GUI and no real battle markers.
+	local hasGui = type(_G.F.jackHasBattleGuiInstance) == "function" and _G.F.jackHasBattleGuiInstance()
+	if hasGui then
+		return true
+	end
+
+	if type(_G.F.isRealBattle) == "function" and _G.F.isRealBattle(battle) then
+		return true
+	end
+
+	return false
+end
+
 _G.F.jackAutoHealBlockReason = function()
 	if not _G.F.ensureP() then
 		return "Hook is not ready."
@@ -135,7 +166,7 @@ _G.F.jackAutoHealBlockReason = function()
 	if _G.jackOutdoorHealRunning then
 		return "Outdoor heal in progress."
 	end
-	if _G.F.jackGetBattle() then
+	if _G.F.jackIsInActiveBattle() then
 		return "In battle."
 	end
 	if _G.F.jackIsLoomianCareDisabled() then
@@ -492,11 +523,16 @@ _G.F.jackGetBattle = function()
 
 	local battleModule = _G.F.safeTableGet(_G._p, "Battle")
 	local battle = type(battleModule) == "table" and _G.F.safeTableGet(battleModule, "currentBattle") or nil
-	if type(battle) == "table" and not battle.ended and not battle.done then
+	if type(battle) == "table" and battle.ended ~= true and battle.done ~= true then
 		return battle
 	end
 
-	return _G.F.getCurrentBattle()
+	battle = _G.F.getCurrentBattle()
+	if type(battle) == "table" and (battle.ended == true or battle.done == true) then
+		return nil
+	end
+
+	return battle
 end
 
 _G.F.jackHasBattleGuiInstance = function()

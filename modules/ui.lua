@@ -1584,9 +1584,16 @@ task.spawn(function()
 			-- so the UI outdoor heal path cannot teleport mid-rematch.
 			local trainerOwnsHeal = type(_G.F.jackIsTrainerSelected) == "function" and _G.F.jackIsTrainerSelected()
 			if not trainerOwnsHeal then
-				_G.lastAutoHealAt = now
 				local ok, reason = _G.F.runAutoHealOnce()
-				if not ok and reason and now - lastHealNoticeAt >= 12 then
+				-- Transient gates (in battle / outdoor heal running): retry soon
+				-- after the fight instead of waiting another full heal delay.
+				local transient = reason == "In battle."
+					or reason == "Outdoor heal in progress."
+					or reason == "healing"
+				if ok or not transient then
+					_G.lastAutoHealAt = now
+				end
+				if not ok and reason and not transient and now - lastHealNoticeAt >= 12 then
 					lastHealNoticeAt = now
 					warn("[Auto Heal] " .. tostring(reason))
 				end
