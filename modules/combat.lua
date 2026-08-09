@@ -237,6 +237,14 @@ _G.F.runAutoHealOnce = function(force)
 		end
 	end
 
+	-- Always try network HealMachine1 first. HealthCenter getRoom hits
+	-- DataService Spot1 nil and aborts outdoor heals.
+	local ok, result = _G.F.networkGet("heal", nil, "HealMachine1")
+	if ok and result ~= false then
+		_G.F.jackForceHealControls()
+		return true, result
+	end
+
 	local dataManager = _G.F.safeTableGet(_G._p, "DataManager")
 	local currentChunk = type(dataManager) == "table" and _G.F.safeTableGet(dataManager, "currentChunk") or nil
 	local chunkData = type(currentChunk) == "table" and _G.F.safeTableGet(currentChunk, "data") or nil
@@ -246,9 +254,8 @@ _G.F.runAutoHealOnce = function(force)
 		blackOutTo = chunkData.blackOutTo
 	end
 
-	-- Jack Auto Heal[Outdoor Only]:
-	--   HasOutsideHealers + blackOutTo -> HealthCenter blackout heal
-	--   else -> Network:get("heal", nil, "HealMachine1")
+	-- Outdoor farms only: blackout to the town chunk and heal via HealMachine1
+	-- there. Never call getRoom("HealthCenter") — Spot1 crashes the server call.
 	local canOutdoorHeal = (not force)
 		and (not trainerSelected)
 		and type(chunkData) == "table"
@@ -259,10 +266,10 @@ _G.F.runAutoHealOnce = function(force)
 		if not _G.jackOutdoorHealRunning then
 			_G.jackOutdoorHealRunning = true
 			task.spawn(function()
-				local ok, err = pcall(_G.F.jackPerformOutdoorHeal)
+				local outdoorOk, err = pcall(_G.F.jackPerformOutdoorHeal)
 				_G.jackOutdoorHealRunning = false
 				_G.F.jackForceHealControls()
-				if not ok then
+				if not outdoorOk then
 					warn("[Auto Heal] " .. tostring(err))
 				elseif err == false then
 					warn("[Auto Heal] Outdoor heal failed.")
@@ -272,12 +279,7 @@ _G.F.runAutoHealOnce = function(force)
 		return true, "Outdoor heal started."
 	end
 
-	local ok, result = _G.F.networkGet("heal", nil, "HealMachine1")
 	_G.F.jackForceHealControls()
-	if ok and result ~= false then
-		return true, result
-	end
-
 	return false, tostring(result or "Heal request failed.")
 end
 
@@ -314,7 +316,8 @@ _G.F.jackAnnounceAutoHeal = function()
 	end)
 end
 
--- Port of Jacks_dis.lua func_926e4a4e outdoor branch.
+-- Outdoor heal without HealthCenter getRoom (Spot1). Blackout to the town
+-- chunk, network-heal with HealMachine1, then restore the farm chunk.
 _G.F.jackPerformOutdoorHeal = function()
 	if not _G.F.ensureP() then
 		return false
@@ -348,6 +351,27 @@ _G.F.jackPerformOutdoorHeal = function()
 
 	local function restoreAfterHeal()
 		pcall(_G.F.jackClearStuckIndoors)
+
+		-- Always try to put the player back even if heal errored mid-blackout.
+		if originalChunkId then
+			local dm = _G.F.safeTableGet(_G._p, "DataManager")
+			local chunkNow = type(dm) == "table" and dm.currentChunk or nil
+			if type(chunkNow) == "table" and chunkNow.id ~= originalChunkId then
+				if type(chunkNow.destroy) == "function" then
+					pcall(function()
+						chunkNow:destroy()
+					end)
+				end
+				if type(dm) == "table" and type(dm.loadChunk) == "function" then
+					pcall(function()
+						dm:loadChunk(originalChunkId)
+					end)
+				end
+			end
+			if savedCFrame then
+				_G.F.callUtilities("Teleport", savedCFrame)
+			end
+		end
 
 		local menu = _G.F.safeTableGet(_G._p, "Menu")
 		if type(menu) == "table" and type(menu.enable) == "function" then
@@ -411,7 +435,6 @@ _G.F.jackPerformOutdoorHeal = function()
 			end)
 		end
 
-		-- Jack waits 2s after destroy before loading the blackout chunk.
 		task.wait(2)
 
 		dataManager = _G.F.safeTableGet(_G._p, "DataManager")
@@ -431,64 +454,15 @@ _G.F.jackPerformOutdoorHeal = function()
 			error("Heal chunk failed to load.", 0)
 		end
 
-		local door = type(currentChunk.getDoor) == "function" and currentChunk:getDoor("HealthCenter") or nil
-		local room = nil
-		if type(currentChunk.getRoom) == "function" then
-			local okRoom, roomOrErr = pcall(function()
-				return currentChunk:getRoom("HealthCenter", door, 1)
-			end)
-			if okRoom then
-				room = roomOrErr
-			else
-				warn("[Auto Heal] getRoom failed: " .. tostring(roomOrErr))
-			end
-		end
-
-		task.wait()
-		local okHealer, healerId = _G.F.networkGet("getHealer", "HealthCenter")
-		if not okHealer or not healerId then
-			task.wait()
-			okHealer, healerId = _G.F.networkGet("getHealer", "HealthCenter")
-		end
-
-		if okHealer and healerId then
-			_G.F.networkGet("heal", "HealthCenter", healerId)
-		else
-			_G.F.networkGet("heal", nil, "HealMachine1")
-		end
-
-		if type(room) == "table" and type(room.Destroy) == "function" then
-			pcall(function()
-				room:Destroy()
-			end)
-		elseif typeof(room) == "Instance" then
-			pcall(function()
-				room:Destroy()
-			end)
-		end
-		pcall(_G.F.jackClearStuckIndoors, currentChunk)
-
-		if originalChunkId then
-			if type(currentChunk.destroy) == "function" then
-				pcall(function()
-					currentChunk:destroy()
-				end)
-			end
-
-			dataManager = _G.F.safeTableGet(_G._p, "DataManager")
-			if type(dataManager) == "table" and type(dataManager.loadChunk) == "function" then
-				pcall(function()
-					dataManager:loadChunk(originalChunkId)
-				end)
-			end
-
-			if savedCFrame then
-				_G.F.callUtilities("Teleport", savedCFrame)
-			end
+		-- No getDoor / getRoom / getHealer("HealthCenter") — those enterRoom
+		-- paths crash DataService on Spot1. Town HealMachine1 is enough.
+		task.wait(0.2)
+		local healOk, healResult = _G.F.networkGet("heal", nil, "HealMachine1")
+		if not healOk or healResult == false then
+			error(tostring(healResult or "HealMachine1 request failed."), 0)
 		end
 	end)
 
-	-- Always restore Menu / walk / fade like Jack's tail (even on failure).
 	restoreAfterHeal()
 	_G.jackOutdoorHealRunning = false
 

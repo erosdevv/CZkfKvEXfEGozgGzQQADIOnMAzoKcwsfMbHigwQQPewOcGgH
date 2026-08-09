@@ -6,7 +6,7 @@
 -- Modules must load from the same ref as this file. Commit-pinned main.lua with
 -- BRANCH="main" silently pulled stale modules from tip and broke Auto Heal.
 local BRANCH = "erosdevv/fix-heal-gate-7fd0"
-local SCRIPT_VERSION = "fix-heal-gate-3"
+local SCRIPT_VERSION = "fix-heal-gate-4"
 local REPO   = "https://raw.githubusercontent.com/erosdevv/CZkfKvEXfEGozgGzQQADIOnMAzoKcwsfMbHigwQQPewOcGgH/" .. BRANCH
 local ENV    = (getgenv and getgenv()) or _G
 
