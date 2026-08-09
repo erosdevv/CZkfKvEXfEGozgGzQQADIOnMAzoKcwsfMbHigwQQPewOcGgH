@@ -3,10 +3,21 @@
 -- Paste this entire file into your executor, or loadstring it from the raw GitHub URL:
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/erosdevv/CZkfKvEXfEGozgGzQQADIOnMAzoKcwsfMbHigwQQPewOcGgH/main/main.lua?v=" .. tostring(tick())))()
 
-local BRANCH = "main"
-local SCRIPT_VERSION = "fix-heal-gate-2"
+-- Modules must load from the same ref as this file. Commit-pinned main.lua with
+-- BRANCH="main" silently pulled stale modules from tip and broke Auto Heal.
+local BRANCH = "erosdevv/fix-heal-gate-7fd0"
+local SCRIPT_VERSION = "fix-heal-gate-3"
 local REPO   = "https://raw.githubusercontent.com/erosdevv/CZkfKvEXfEGozgGzQQADIOnMAzoKcwsfMbHigwQQPewOcGgH/" .. BRANCH
 local ENV    = (getgenv and getgenv()) or _G
+
+-- Optional override before loadstring: _G.LLSPLOIT_REF = "main" or a commit SHA.
+do
+	local override = rawget(_G, "LLSPLOIT_REF") or rawget(ENV, "LLSPLOIT_REF")
+	if type(override) == "string" and override ~= "" then
+		BRANCH = override
+		REPO = "https://raw.githubusercontent.com/erosdevv/CZkfKvEXfEGozgGzQQADIOnMAzoKcwsfMbHigwQQPewOcGgH/" .. BRANCH
+	end
+end
 
 local MODULES = {
 	"boot",

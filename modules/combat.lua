@@ -133,30 +133,46 @@ _G.F.jackIsInActiveBattle = function()
 	-- done/ended unset (or done=true without ended) used to block forever.
 	local battle = nil
 	if type(_G.F.jackGetBattle) == "function" then
-		battle = _G.F.jackGetBattle()
+		local okBattle, result = pcall(_G.F.jackGetBattle)
+		if okBattle then
+			battle = result
+		end
 	end
 	if type(battle) ~= "table" and type(_G.F.getCurrentBattle) == "function" then
-		battle = _G.F.getCurrentBattle()
+		local okBattle, result = pcall(_G.F.getCurrentBattle)
+		if okBattle then
+			battle = result
+		end
 	end
 	if type(battle) ~= "table" then
 		return false
 	end
 
-	if battle.ended == true or battle.done == true then
+	local ended = false
+	local done = false
+	pcall(function()
+		ended = battle.ended == true
+		done = battle.done == true
+	end)
+	if ended or done then
 		return false
 	end
 
-	-- Ghost battles: no GUI and no real battle markers.
-	local hasGui = type(_G.F.jackHasBattleGuiInstance) == "function" and _G.F.jackHasBattleGuiInstance()
-	if hasGui then
-		return true
+	-- Prefer battle markers over PlayerGui scans. Instance Gui walks can throw
+	-- "lacking capability Plugin" on some executors / threads.
+	if type(_G.F.isRealBattle) == "function" then
+		local okReal, isReal = pcall(_G.F.isRealBattle, battle)
+		if okReal and isReal then
+			return true
+		end
 	end
 
-	if type(_G.F.isRealBattle) == "function" and _G.F.isRealBattle(battle) then
-		return true
+	local hasGui = false
+	if type(_G.F.jackHasBattleGuiInstance) == "function" then
+		local okGui, gui = pcall(_G.F.jackHasBattleGuiInstance)
+		hasGui = okGui and gui ~= nil
 	end
-
-	return false
+	return hasGui
 end
 
 _G.F.jackAutoHealBlockReason = function()
@@ -536,10 +552,16 @@ _G.F.jackGetBattle = function()
 end
 
 _G.F.jackHasBattleGuiInstance = function()
-	local player = _G.Player
-	local playerGui = player and player:FindFirstChildOfClass("PlayerGui") or nil
-	local mainGui = playerGui and playerGui:FindFirstChild("MainGui") or nil
-	return mainGui and mainGui:FindFirstChild("BattleGui", true) or nil
+	local ok, gui = pcall(function()
+		local player = _G.Player
+		local playerGui = player and player:FindFirstChildOfClass("PlayerGui") or nil
+		local mainGui = playerGui and playerGui:FindFirstChild("MainGui") or nil
+		return mainGui and mainGui:FindFirstChild("BattleGui", true) or nil
+	end)
+	if ok then
+		return gui
+	end
+	return nil
 end
 
 _G.F.jackGetTrainerRuntime = function()
