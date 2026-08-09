@@ -477,13 +477,6 @@ local MasteryAutomation = (function()
 			_G.autoPickBestMoveEnabled = true
 			_G.masteryPreferSuperEffective = taskEntry.task == "KnockOutEffective"
 
-			if type(_G.F.jackSetAutoMove) == "function" then
-				_G.F.jackSetAutoMove("Move 1") -- fallback slot; resolver overrides
-				if type(_G.F.jackSyncMoveDropdown) == "function" then
-					pcall(_G.F.jackSyncMoveDropdown, "Move 1")
-				end
-			end
-
 			-- Safe-by-default: skip dialogue + mastery reports, but avoid Fast Battle
 			-- unless masteryFastBattle is on (FF is what makes mastery feel too quick/brittle).
 			_G.skipDialogueEnabled = true
@@ -504,13 +497,30 @@ local MasteryAutomation = (function()
 					syncToggle("fastForwardToggle", true)
 				end
 			else
+				-- IMPORTANT: do not call setAutoBattleEnabled(false) here — that helper
+				-- also disables Auto Use Move, which makes Farm flee wilds instead of KO.
+				_G.autoBattleEnabled = false
+				local wasApplying = _G.applyingConfig
+				_G.applyingConfig = true
+				syncToggle("autoBattleToggle", false)
+				_G.applyingConfig = wasApplying
 				if type(_G.F.setFastBattleEnabled) == "function" then
 					_G.F.setFastBattleEnabled(false)
 					syncToggle("fastForwardToggle", false)
 				end
-				syncToggle("autoBattleToggle", false)
-				_G.autoBattleEnabled = false
 			end
+
+			-- Enable Auto Use Move AFTER battle-toggle sync so Orion callbacks cannot clear it.
+			if type(_G.F.jackSetAutoMove) == "function" then
+				_G.F.jackSetAutoMove("Move 1") -- fallback slot; resolver overrides
+				if type(_G.F.jackSyncMoveDropdown) == "function" then
+					local wasApplying = _G.applyingConfig
+					_G.applyingConfig = true
+					pcall(_G.F.jackSyncMoveDropdown, "Move 1")
+					_G.applyingConfig = wasApplying
+				end
+			end
+			_G.autoMoveOneEnabled = true
 
 			if wantWild and type(_G.F.setAutoEncounterEnabled) == "function" then
 				_G.F.setAutoEncounterEnabled(true, true)
