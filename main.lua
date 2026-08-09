@@ -4,7 +4,7 @@
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/erosdevv/CZkfKvEXfEGozgGzQQADIOnMAzoKcwsfMbHigwQQPewOcGgH/main/main.lua?v=" .. tostring(tick())))()
 
 local BRANCH = "main"
-local SCRIPT_VERSION = "arcade-buy-all-mm-1"
+local SCRIPT_VERSION = "mastery-tab-1"
 local REPO   = "https://raw.githubusercontent.com/erosdevv/CZkfKvEXfEGozgGzQQADIOnMAzoKcwsfMbHigwQQPewOcGgH/" .. BRANCH
 local ENV    = (getgenv and getgenv()) or _G
 
@@ -21,6 +21,8 @@ local MODULES = {
 	"catch",
 	"arcade",
 	"fossil",
+	"mastery_data",
+	"mastery",
 	"ui",
 }
 
@@ -29,6 +31,8 @@ local EXPORT_KEYS = {
 	"StaticAutomation",
 	"CatchAutomation",
 	"ArcadeAutomation",
+	"MasteryAutomation",
+	"MasteryData",
 	"OrionLib",
 }
 

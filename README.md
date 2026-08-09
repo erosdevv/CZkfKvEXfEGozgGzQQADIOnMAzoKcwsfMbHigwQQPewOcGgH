@@ -31,6 +31,7 @@ Toggle the window with **RightShift** if it is hidden.
 | **Hunts** | Static soft-resets + beast hunts |
 | **Battle** | Auto battle, Auto Heal (outdoor), Fast Battle (anim/fillbar hooks), Skip Dialogue hooks, prompt denies, Ignore NPC Battle, End Battle, trainer farming |
 | **Rally** | Auto rally keep/release rules |
+| **Mastery** | Auto Loomian Mastery (wiki task DB): Fight / Capture / Rally orchestration + task advance |
 | **Storage** | Boonary cleanup, repel / PC helpers |
 | **Fossil** | Petrolith revive automation |
 | **Arcade** | Auto Disc Drop (max score + finish time boxes) |
@@ -65,6 +66,8 @@ modules/
   catch.lua       CatchAutomation
   arcade.lua      ArcadeAutomation (Disc Drop)
   fossil.lua      fossil revive + config save/load
+  mastery_data.lua Loomian Mastery wiki task database
+  mastery.lua     MasteryAutomation (Auto Mastery)
   ui.lua          window, tabs, background loops
 ```
 

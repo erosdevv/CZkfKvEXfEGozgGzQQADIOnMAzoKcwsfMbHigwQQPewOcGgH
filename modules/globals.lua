@@ -276,6 +276,19 @@ _G.alwaysKeepList = {}
 _G.MARK_RELEASE = 1
 _G.MARK_KEEP = 2
 
+-- Mastery
+_G.autoMasteryEnabled = false
+_G.masteryTargetFamily = ""
+_G.masteryTaskPreference = "Auto (next)"
+_G.masterySourceMode = "Wild"
+_G.masterySkipManual = true
+_G.masteryDelay = 1
+_G.masteryCompletedTasks = {}
+_G.masteryTrainerTarget = ""
+_G.masteryLastProgressUpdate = nil
+_G.masteryLastProgressAt = 0
+_G.masteryServerProgress = nil
+
 -- Encounter / Farm
 _G.autoEncounterEnabled = false
 _G.autoRunEnabled = true
