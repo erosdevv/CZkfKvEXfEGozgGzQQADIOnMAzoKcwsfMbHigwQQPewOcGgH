@@ -1,7 +1,8 @@
--- mastery_data.lua
+-- mastery_db.lua
 -- Loomian Mastery task database (from wiki Loomian_Mastery).
 -- Generated from https://loomian-legacy.fandom.com/wiki/Loomian_Mastery
 local MasteryData = {}
+-- CDN path bust: was mastery_data.lua
 
 MasteryData.TASK_LABELS = {
 	Experience = "Earn Experience",
@@ -1375,4 +1376,4 @@ if getgenv then
 	getgenv().MasteryData = MasteryData
 end
 
-return { name = "mastery_data", MasteryData = MasteryData }
+return { name = "mastery_db", MasteryData = MasteryData }

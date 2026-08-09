@@ -4,7 +4,7 @@
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/erosdevv/CZkfKvEXfEGozgGzQQADIOnMAzoKcwsfMbHigwQQPewOcGgH/main/main.lua?v=" .. tostring(tick())))()
 
 local BRANCH = "main"
-local SCRIPT_VERSION = "mastery-tab-2"
+local SCRIPT_VERSION = "mastery-tab-3"
 local REPO   = "https://raw.githubusercontent.com/erosdevv/CZkfKvEXfEGozgGzQQADIOnMAzoKcwsfMbHigwQQPewOcGgH/" .. BRANCH
 local ENV    = (getgenv and getgenv()) or _G
 
@@ -21,7 +21,7 @@ local MODULES = {
 	"catch",
 	"arcade",
 	"fossil",
-	"mastery_data",
+	"mastery_db",
 	"mastery",
 	"ui",
 }
