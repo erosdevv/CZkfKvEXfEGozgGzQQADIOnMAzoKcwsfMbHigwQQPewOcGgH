@@ -2929,12 +2929,9 @@ _G.F.installJackStyleGameplayHooks = function()
 			pcall(function()
 				local automation = _G.MasteryAutomation
 				if type(automation) == "table" and type(automation.onProgressUpdate) == "function" then
-					-- args[1] may be self; prefer the first table payload.
-					local update = args[1]
-					if type(update) ~= "table" and type(args[2]) == "table" then
-						update = args[2]
-					end
-					automation:onProgressUpdate(update)
+					-- Pass every arg so nested self/update shapes are both ingested.
+					local unpackFn = rawget(_G, "unpack") or table.unpack
+					automation:onProgressUpdate(unpackFn(args))
 				end
 			end)
 			_G.F.syncJackMiscSettings()

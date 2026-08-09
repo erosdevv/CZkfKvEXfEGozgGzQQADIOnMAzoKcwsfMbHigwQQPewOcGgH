@@ -287,9 +287,15 @@ _G.masteryPreferSuperEffective = false
 _G.autoPickBestMoveEnabled = true
 _G.masteryDelay = 2.5
 _G.masteryCompletedTasks = {}
+_G.masteryLiveProgress = {}
 _G.masteryTrainerTarget = ""
 _G.masteryLastProgressUpdate = nil
+_G.masteryLastProgressArgs = nil
 _G.masteryLastProgressAt = 0
+_G.masteryLastProgressScanAt = 0
+_G.masteryLastParsedProgress = nil
+_G.masteryLastAutoAdvanceKey = nil
+_G.masteryLastAutoAdvanceAt = 0
 _G.masteryServerProgress = nil
 
 -- Encounter / Farm

@@ -107,17 +107,15 @@ local MasteryAutomation = (function()
 			tostring(taskEntry.reward or 0)
 		))
 
-		local tip
+		local tip = api:formatLiveProgress(family, taskEntry)
 		if mode == "Fight" then
-			tip = "Put " .. family.base .. " line in your party, stand in grass (or enable Trainers)."
+			tip = tip .. "  ·  Put " .. family.base .. " line in your party."
 		elseif mode == "Capture" then
-			tip = "Stand where " .. family.members[1] .. " spawns. Auto Catch will target the family."
+			tip = tip .. "  ·  Stand where " .. family.members[1] .. " spawns."
 		elseif mode == "Rally" then
-			tip = "Set Rally parents to this family, then Auto Rally clears the inbox."
+			tip = tip .. "  ·  Set Rally parents, Auto Rally clears inbox."
 		elseif mode == "Manual" then
-			tip = "Manual task (evolve / perfect bond). Auto Mastery will skip or wait."
-		else
-			tip = "Members: " .. members
+			tip = tip .. "  ·  Manual evolve/bond (or wait for game completion)."
 		end
 		setLabelText(tipLabel, tip)
 	end
@@ -348,22 +346,395 @@ local MasteryAutomation = (function()
 		return (type(_G.F.safeTableGet) == "function" and _G.F.safeTableGet(menu, "mastery")) or menu.mastery
 	end
 
-	function api:tryFetchServerProgress()
-		-- Best-effort PDS probes; game may ignore unknown actions.
+	local LABEL_TO_TASK = {}
+	for taskKey, label in pairs(MasteryData.TASK_LABELS or {}) do
+		LABEL_TO_TASK[normalizeName(label)] = taskKey
+		LABEL_TO_TASK[normalizeName(taskKey)] = taskKey
+	end
+	-- Extra aliases the game UI / payloads may use.
+	local EXTRA_TASK_ALIASES = {
+		["earn experience"] = "Experience",
+		["gain experience"] = "Experience",
+		["experience"] = "Experience",
+		["xp"] = "Experience",
+		["exp"] = "Experience",
+		["deal damage"] = "Damage",
+		["damage"] = "Damage",
+		["knock out"] = "KnockOut",
+		["knock out in battle"] = "KnockOut",
+		["knockout"] = "KnockOut",
+		["ko"] = "KnockOut",
+		["knock out other loomians"] = "KnockOutOthers",
+		["knock out others"] = "KnockOutOthers",
+		["knockoutothers"] = "KnockOutOthers",
+		["knock out with super-effective move"] = "KnockOutEffective",
+		["knock out other loomians using a super-effective move"] = "KnockOutEffective",
+		["super effective"] = "KnockOutEffective",
+		["super-effective"] = "KnockOutEffective",
+		["capture"] = "Capture",
+		["catch"] = "Capture",
+		["rally"] = "Rally",
+		["level up"] = "Levels",
+		["levels"] = "Levels",
+		["deal critical hits"] = "Critical",
+		["critical"] = "Critical",
+		["critical hits"] = "Critical",
+		["burn"] = "Burn",
+		["burn other loomians"] = "Burn",
+		["frostbite"] = "Frostbite",
+		["paralyze"] = "Paralyze",
+		["poison"] = "Poison",
+		["sleep"] = "Sleep",
+		["evolutions"] = "Evolutions",
+		["discover evolutionary stages"] = "Evolutions",
+		["discover all evolutionary stages"] = "Evolutions",
+		["bond"] = "Bond",
+		["form a perfect bond"] = "Bond",
+		["perfect bond"] = "Bond",
+	}
+	for alias, taskKey in pairs(EXTRA_TASK_ALIASES) do
+		LABEL_TO_TASK[alias] = taskKey
+	end
+
+	local function resolveTaskKey(value)
+		if value == nil then
+			return nil
+		end
+		if type(value) == "number" then
+			return nil
+		end
+		local text = normalizeName(value)
+		if text == "" then
+			return nil
+		end
+		if LABEL_TO_TASK[text] then
+			return LABEL_TO_TASK[text]
+		end
+		-- Substring match against known labels/keys.
+		for alias, taskKey in pairs(LABEL_TO_TASK) do
+			if string.find(text, alias, 1, true) or string.find(alias, text, 1, true) then
+				return taskKey
+			end
+		end
+		return nil
+	end
+
+	local function resolveFamilyBase(value)
+		if value == nil then
+			return nil
+		end
+		if type(value) == "number" then
+			-- Loomipedia id — map via MasteryData.FAMILIES order if possible.
+			local index = math.floor(value)
+			if MasteryData.FAMILIES and MasteryData.FAMILIES[index] then
+				return MasteryData.FAMILIES[index].base
+			end
+			return nil
+		end
+		local family = MasteryData.getFamily(tostring(value))
+		return family and family.base or nil
+	end
+
+	local function ensureLiveProgressBucket(familyBase)
+		_G.masteryLiveProgress = _G.masteryLiveProgress or {}
+		local key = normalizeName(familyBase)
+		_G.masteryLiveProgress[key] = _G.masteryLiveProgress[key] or {}
+		return _G.masteryLiveProgress[key]
+	end
+
+	function api:getLiveTaskProgress(familyBase, taskName)
+		if not familyBase or not taskName then
+			return nil
+		end
+		local bucket = _G.masteryLiveProgress and _G.masteryLiveProgress[normalizeName(familyBase)]
+		if type(bucket) ~= "table" then
+			return nil
+		end
+		return bucket[tostring(taskName)]
+	end
+
+	function api:setLiveTaskProgress(familyBase, taskName, current, goal, done)
+		if not familyBase or not taskName then
+			return
+		end
+		local bucket = ensureLiveProgressBucket(familyBase)
+		local prev = bucket[tostring(taskName)] or {}
+		local nextCurrent = tonumber(current)
+		if nextCurrent == nil then
+			nextCurrent = tonumber(prev.current)
+		end
+		local nextGoal = tonumber(goal)
+		if nextGoal == nil then
+			nextGoal = tonumber(prev.goal)
+		end
+		-- Wiki fallback goal.
+		if nextGoal == nil then
+			local family = MasteryData.getFamily(familyBase)
+			if family then
+				for _, entry in ipairs(family.tasks or {}) do
+					if entry.task == taskName then
+						local wikiGoal = entry.value
+						if wikiGoal ~= "all" and wikiGoal ~= "" then
+							nextGoal = tonumber(wikiGoal)
+						end
+						break
+					end
+				end
+			end
+		end
+
+		local completed = done
+		if completed == nil then
+			completed = prev.done == true
+		end
+		if not completed and nextCurrent ~= nil and nextGoal ~= nil and nextGoal > 0 and nextCurrent >= nextGoal then
+			completed = true
+		end
+
+		bucket[tostring(taskName)] = {
+			current = nextCurrent,
+			goal = nextGoal,
+			done = completed and true or false,
+			updatedAt = os.clock(),
+		}
+
+		if completed then
+			api:markTaskCompleted(familyBase, taskName, true)
+		end
+
+		return bucket[tostring(taskName)]
+	end
+
+	local function coerceNumber(value)
+		if type(value) == "number" then
+			return value
+		end
+		if type(value) == "string" then
+			local a, b = string.match(value, "(%d+)%s*/%s*(%d+)")
+			if a and b then
+				return tonumber(a), tonumber(b)
+			end
+			local n = tonumber((value:gsub(",", "")))
+			if n then
+				return n, nil
+			end
+		end
+		return nil, nil
+	end
+
+	local function recordParsedProgress(familyBase, taskKey, current, goal, done, source)
+		if not familyBase or not taskKey then
+			return false
+		end
+		local entry = api:setLiveTaskProgress(familyBase, taskKey, current, goal, done)
+		_G.masteryLastParsedProgress = {
+			family = familyBase,
+			task = taskKey,
+			current = entry and entry.current,
+			goal = entry and entry.goal,
+			done = entry and entry.done,
+			source = source,
+			at = os.clock(),
+		}
+		return true
+	end
+
+	-- Recursively walk game payloads for family/task/progress triples.
+	function api:ingestProgressPayload(payload, opts)
+		opts = opts or {}
+		if payload == nil then
+			return 0
+		end
+
+		local found = 0
+		local seen = opts.seen or {}
+		if type(payload) == "table" then
+			if seen[payload] then
+				return 0
+			end
+			seen[payload] = true
+		end
+
+		local function consider(familyHint, taskHint, current, goal, done, source)
+			local familyBase = resolveFamilyBase(familyHint) or opts.defaultFamily
+			local taskKey = resolveTaskKey(taskHint) or opts.defaultTask
+			if not familyBase or not taskKey then
+				return
+			end
+			if recordParsedProgress(familyBase, taskKey, current, goal, done, source) then
+				found = found + 1
+			end
+		end
+
+		if type(payload) ~= "table" then
+			local cur, goal = coerceNumber(payload)
+			if cur ~= nil and (opts.defaultFamily or opts.defaultTask) then
+				consider(opts.defaultFamily, opts.defaultTask, cur, goal, nil, opts.source or "scalar")
+			end
+			return found
+		end
+
+		-- Direct object shape.
+		local familyHint = payload.family or payload.Family
+			or payload.loomian or payload.Loomian
+			or payload.name or payload.Name
+			or payload.species or payload.Species
+			or payload.base or payload.Base
+			or payload.loomianName or payload.monsterName
+			or payload.idName
+		local taskHint = payload.task or payload.Task
+			or payload.taskName or payload.TaskName
+			or payload.requirement or payload.Requirement
+			or payload.objective or payload.Objective
+			or payload.desc or payload.description or payload.Description
+			or payload.label or payload.Label
+			or payload.type or payload.Type
+			or payload.id or payload.Id or payload.key or payload.Key
+		local current = payload.current or payload.Current
+			or payload.progress or payload.Progress
+			or payload.amount or payload.Amount
+			or payload.value or payload.Value
+			or payload.count or payload.Count
+			or payload.num or payload.Num
+			or payload.have or payload.Have
+			or payload.n or payload.x
+		local goal = payload.goal or payload.Goal
+			or payload.max or payload.Max
+			or payload.target or payload.Target
+			or payload.needed or payload.Needed
+			or payload.total or payload.Total
+			or payload.requirementValue
+		local done = payload.completed or payload.Completed
+			or payload.done or payload.Done
+			or payload.finished or payload.Finished
+			or payload.complete or payload.Complete
+
+		local curNum, goalFromCurrent = coerceNumber(current)
+		local goalNum = coerceNumber(goal)
+		if goalNum == nil then
+			goalNum = goalFromCurrent
+		end
+		-- "12/30" style in a single progress field.
+		if type(payload.progressText) == "string" or type(payload.text) == "string" then
+			local c2, g2 = coerceNumber(payload.progressText or payload.text)
+			curNum = curNum or c2
+			goalNum = goalNum or g2
+		end
+
+		if (familyHint or opts.defaultFamily) and (taskHint or opts.defaultTask) and (curNum ~= nil or done ~= nil) then
+			consider(familyHint, taskHint, curNum, goalNum, done, opts.source or "object")
+		end
+
+		-- Dictionary keyed by family/member name.
+		for key, value in pairs(payload) do
+			if type(key) == "string" or type(key) == "number" then
+				local keyFamily = resolveFamilyBase(key)
+				local keyTask = resolveTaskKey(key)
+				if type(value) == "table" then
+					found = found + api:ingestProgressPayload(value, {
+						seen = seen,
+						defaultFamily = keyFamily or opts.defaultFamily,
+						defaultTask = keyTask or opts.defaultTask,
+						source = opts.source or "nested",
+					})
+				elseif keyFamily and opts.defaultTask then
+					local c, g = coerceNumber(value)
+					if c ~= nil then
+						consider(keyFamily, opts.defaultTask, c, g, nil, "map")
+					end
+				elseif keyTask and opts.defaultFamily then
+					local c, g = coerceNumber(value)
+					if c ~= nil then
+						consider(opts.defaultFamily, keyTask, c, g, nil, "map")
+					end
+				end
+			end
+		end
+
+		return found
+	end
+
+	function api:scanMasteryModuleProgress()
+		local mastery = api:probeMasteryModule()
+		if type(mastery) ~= "table" then
+			return 0
+		end
+
+		local found = 0
+		local interestingKeys = {
+			"data", "Data", "progress", "Progress", "tasks", "Tasks",
+			"loomians", "Loomians", "families", "Families", "mastery", "Mastery",
+			"entries", "Entries", "list", "List", "cache", "Cache", "state", "State",
+			"info", "Info", "current", "Current",
+		}
+
+		for _, key in ipairs(interestingKeys) do
+			local value = type(_G.F.safeTableGet) == "function" and _G.F.safeTableGet(mastery, key) or mastery[key]
+			if value ~= nil then
+				found = found + api:ingestProgressPayload(value, { source = "Menu.mastery." .. key })
+			end
+		end
+
+		-- Method probes that might return live progress.
+		for _, methodName in ipairs({
+			"getProgress", "GetProgress", "getData", "GetData",
+			"getMastery", "GetMastery", "getLoomianMastery", "GetLoomianMastery",
+			"getTasks", "GetTasks", "serialize", "Serialize",
+		}) do
+			local method = mastery[methodName]
+			if type(method) == "function" then
+				local ok, result = pcall(method, mastery)
+				if ok and result ~= nil then
+					found = found + api:ingestProgressPayload(result, { source = "Menu.mastery:" .. methodName })
+				end
+			end
+		end
+
+		return found
+	end
+
+	function api:tryFetchServerProgress(family)
+		family = family or api:getSelectedFamily()
 		if type(_G.F.pdsGet) ~= "function" then
 			return nil
 		end
 
-		for _, action in ipairs({
-			"getMastery",
-			"getLoomianMastery",
-			"masteryProgress",
-			"getMasteryProgress",
-			"loomianMastery",
-		}) do
-			local ok, result = _G.F.pdsGet(action)
-			if ok and type(result) == "table" then
+		local probes = {
+			{ "getMastery" },
+			{ "getLoomianMastery" },
+			{ "masteryProgress" },
+			{ "getMasteryProgress" },
+			{ "loomianMastery" },
+			{ "getMasteryData" },
+			{ "masteryData" },
+			{ "getMasteryInfo" },
+		}
+		if family then
+			table.insert(probes, { "getMastery", family.base })
+			table.insert(probes, { "getLoomianMastery", family.base })
+			table.insert(probes, { "getMasteryProgress", family.base })
+			table.insert(probes, { "getMasteryData", family.base })
+			if family.members and family.members[1] then
+				table.insert(probes, { "getMastery", family.members[1] })
+				table.insert(probes, { "getLoomianMastery", family.members[1] })
+			end
+		end
+
+		for _, probe in ipairs(probes) do
+			local action = probe[1]
+			local arg = probe[2]
+			local ok, result
+			if arg ~= nil then
+				ok, result = _G.F.pdsGet(action, arg)
+			else
+				ok, result = _G.F.pdsGet(action)
+			end
+			if ok and result ~= nil then
 				_G.masteryServerProgress = result
+				api:ingestProgressPayload(result, {
+					source = "PDS:" .. action,
+					defaultFamily = family and family.base or nil,
+				})
 				return result
 			end
 		end
@@ -372,8 +743,6 @@ local MasteryAutomation = (function()
 	end
 
 	function api:installProgressCaptureHook()
-		-- Progress is observed from combat.lua's Menu.mastery.showProgressUpdate wrap.
-		-- Re-install combat hooks so the observer is present after reloads.
 		if type(_G.F.installJackStyleGameplayHooks) == "function" then
 			pcall(_G.F.installJackStyleGameplayHooks)
 		end
@@ -381,26 +750,133 @@ local MasteryAutomation = (function()
 		return true
 	end
 
-	function api:onProgressUpdate(update)
+	function api:formatLiveProgress(family, taskEntry)
+		if not family or not taskEntry then
+			return "Progress: —"
+		end
+		local live = api:getLiveTaskProgress(family.base, taskEntry.task)
+		if not live then
+			local goal = taskEntry.value
+			if goal == "all" or goal == "" or goal == nil then
+				return "Progress: waiting for game update…"
+			end
+			return string.format("Progress: ?/%s (watching game)", tostring(goal))
+		end
+		if live.done then
+			return string.format("Progress: DONE (%s/%s)", tostring(live.current or live.goal or "?"), tostring(live.goal or "?"))
+		end
+		if live.current ~= nil and live.goal ~= nil then
+			return string.format("Progress: %s/%s", tostring(live.current), tostring(live.goal))
+		end
+		if live.current ~= nil then
+			return string.format("Progress: %s", tostring(live.current))
+		end
+		return "Progress: waiting for game update…"
+	end
+
+	function api:maybeAdvanceFromLiveProgress(opts)
+		opts = opts or {}
+		if not api:isEnabled() and not opts.force then
+			return false
+		end
+
+		local family = api:getSelectedFamily()
+		local taskEntry = select(1, api:resolveTask(family))
+		if not family or not taskEntry then
+			return false
+		end
+
+		local live = api:getLiveTaskProgress(family.base, taskEntry.task)
+		local complete = api:isTaskCompleted(family.base, taskEntry.task)
+		if live and live.done then
+			complete = true
+		end
+		if live and live.current ~= nil and live.goal ~= nil and live.goal > 0 and live.current >= live.goal then
+			complete = true
+		end
+
+		if not complete then
+			return false
+		end
+
+		-- Debounce rapid double-advances from multiple payload paths.
+		local gateKey = normalizeName(family.base) .. "::" .. taskEntry.task
+		local now = os.clock()
+		if _G.masteryLastAutoAdvanceKey == gateKey and (now - (_G.masteryLastAutoAdvanceAt or 0)) < 2.5 then
+			return false
+		end
+		_G.masteryLastAutoAdvanceKey = gateKey
+		_G.masteryLastAutoAdvanceAt = now
+
+		api:markTaskCompleted(family.base, taskEntry.task, true)
+		notify(family.base .. " " .. taskEntry.task .. " complete — next task", 4)
+		local ok, result = api:advanceToNextTask(true)
+		if ok then
+			setStatus("Auto-advanced to " .. MasteryData.formatTask(result) .. " | " .. api:formatLiveProgress(family, result))
+		else
+			setStatus(tostring(result))
+		end
+		return true
+	end
+
+	function api:onProgressUpdate(update, ...)
+		local extras = { ... }
 		_G.masteryLastProgressUpdate = update
+		_G.masteryLastProgressArgs = { update }
+		for _, extra in ipairs(extras) do
+			table.insert(_G.masteryLastProgressArgs, extra)
+		end
 		_G.masteryLastProgressAt = os.clock()
 
-		-- Try to detect completed tasks from common payload shapes.
-		if type(update) ~= "table" then
-			return
+		local family = api:getSelectedFamily()
+		local taskEntry = select(1, api:resolveTask(family))
+		local found = 0
+
+		-- Ingest primary payload and any extra args the game passed.
+		found = found + api:ingestProgressPayload(update, {
+			source = "showProgressUpdate",
+			defaultFamily = family and family.base or nil,
+			defaultTask = taskEntry and taskEntry.task or nil,
+		})
+		for index, extra in ipairs(extras) do
+			found = found + api:ingestProgressPayload(extra, {
+				source = "showProgressUpdate#" .. tostring(index + 1),
+				defaultFamily = family and family.base or nil,
+				defaultTask = taskEntry and taskEntry.task or nil,
+			})
 		end
 
-		local familyName = update.family or update.loomian or update.name or update.species or update.base
-		local taskName = update.task or update.taskName or update.requirement or update.id
-		local completed = update.completed or update.done or update.finished
-
-		if type(familyName) == "string" and type(taskName) == "string" and completed then
-			local family = MasteryData.getFamily(familyName)
-			if family then
-				api:markTaskCompleted(family.base, taskName, true)
-				setStatus("Progress: " .. family.base .. " " .. taskName .. " complete")
+		-- If the game sent a bare list of numbers for the active task, keep last.
+		if found == 0 and type(update) == "table" and family and taskEntry then
+			-- Common pattern: { current, max } or { [1]=current, [2]=max }
+			local c = tonumber(update[1] or update.current or update.progress)
+			local g = tonumber(update[2] or update.max or update.goal)
+			if c ~= nil then
+				recordParsedProgress(family.base, taskEntry.task, c, g, nil, "positional")
+				found = found + 1
 			end
 		end
+
+		if family and taskEntry then
+			setStatus(api:formatLiveProgress(family, taskEntry) .. " | " .. MasteryData.formatTask(taskEntry))
+			setLabelText(tipLabel, api:formatLiveProgress(family, taskEntry))
+		end
+
+		api:maybeAdvanceFromLiveProgress()
+	end
+
+	function api:refreshLiveProgress(opts)
+		opts = opts or {}
+		local family = api:getSelectedFamily()
+		api:scanMasteryModuleProgress()
+		if opts.fetchServer ~= false then
+			api:tryFetchServerProgress(family)
+		end
+		local taskEntry = select(1, api:resolveTask(family))
+		if family and taskEntry then
+			setLabelText(tipLabel, api:formatLiveProgress(family, taskEntry))
+		end
+		api:maybeAdvanceFromLiveProgress()
 	end
 
 	function api:describeCurrent()
@@ -477,13 +953,6 @@ local MasteryAutomation = (function()
 			_G.autoPickBestMoveEnabled = true
 			_G.masteryPreferSuperEffective = taskEntry.task == "KnockOutEffective"
 
-			if type(_G.F.jackSetAutoMove) == "function" then
-				_G.F.jackSetAutoMove("Move 1") -- fallback slot; resolver overrides
-				if type(_G.F.jackSyncMoveDropdown) == "function" then
-					pcall(_G.F.jackSyncMoveDropdown, "Move 1")
-				end
-			end
-
 			-- Safe-by-default: skip dialogue + mastery reports, but avoid Fast Battle
 			-- unless masteryFastBattle is on (FF is what makes mastery feel too quick/brittle).
 			_G.skipDialogueEnabled = true
@@ -504,13 +973,30 @@ local MasteryAutomation = (function()
 					syncToggle("fastForwardToggle", true)
 				end
 			else
+				-- IMPORTANT: do not call setAutoBattleEnabled(false) here — that helper
+				-- also disables Auto Use Move, which makes Farm flee wilds instead of KO.
+				_G.autoBattleEnabled = false
+				local wasApplying = _G.applyingConfig
+				_G.applyingConfig = true
+				syncToggle("autoBattleToggle", false)
+				_G.applyingConfig = wasApplying
 				if type(_G.F.setFastBattleEnabled) == "function" then
 					_G.F.setFastBattleEnabled(false)
 					syncToggle("fastForwardToggle", false)
 				end
-				syncToggle("autoBattleToggle", false)
-				_G.autoBattleEnabled = false
 			end
+
+			-- Enable Auto Use Move AFTER battle-toggle sync so Orion callbacks cannot clear it.
+			if type(_G.F.jackSetAutoMove) == "function" then
+				_G.F.jackSetAutoMove("Move 1") -- fallback slot; resolver overrides
+				if type(_G.F.jackSyncMoveDropdown) == "function" then
+					local wasApplying = _G.applyingConfig
+					_G.applyingConfig = true
+					pcall(_G.F.jackSyncMoveDropdown, "Move 1")
+					_G.applyingConfig = wasApplying
+				end
+			end
+			_G.autoMoveOneEnabled = true
 
 			if wantWild and type(_G.F.setAutoEncounterEnabled) == "function" then
 				_G.F.setAutoEncounterEnabled(true, true)
@@ -616,6 +1102,9 @@ local MasteryAutomation = (function()
 
 		if enabled then
 			api:installProgressCaptureHook()
+			pcall(function()
+				api:refreshLiveProgress({ fetchServer = true })
+			end)
 			local family, taskEntry, reason = api:describeCurrent()
 			if not family then
 				setStatus("Set a family name first.")
@@ -709,6 +1198,19 @@ local MasteryAutomation = (function()
 
 		api:installProgressCaptureHook()
 
+		-- Periodically re-scan Menu.mastery / PDS and auto-advance if the game says done.
+		local now = os.clock()
+		if now - (_G.masteryLastProgressScanAt or 0) >= 2.5 then
+			_G.masteryLastProgressScanAt = now
+			pcall(function()
+				api:refreshLiveProgress({ fetchServer = true })
+			end)
+		end
+
+		if api:maybeAdvanceFromLiveProgress() then
+			return true, "advanced"
+		end
+
 		local family, taskEntry, reason = api:describeCurrent()
 		if not family or not taskEntry then
 			setStatus(tostring(reason or "waiting"))
@@ -718,8 +1220,10 @@ local MasteryAutomation = (function()
 		local mode = MasteryData.taskMode(taskEntry.task)
 		api:applySettingsForTask(family, taskEntry)
 
+		local progressText = api:formatLiveProgress(family, taskEntry)
+
 		if mode == "Manual" then
-			setStatus("Manual: " .. MasteryData.formatTask(taskEntry) .. " (Mark Done when finished)")
+			setStatus("Manual: " .. MasteryData.formatTask(taskEntry) .. " | " .. progressText)
 			return false, "manual"
 		end
 
@@ -727,22 +1231,20 @@ local MasteryAutomation = (function()
 			if type(_G.F.runAutoRally) == "function" then
 				local didWork, rallyReason = _G.F.runAutoRally()
 				if didWork then
-					setStatus("Rally inbox handled for " .. family.base)
+					setStatus("Rally inbox handled | " .. progressText)
 					return true
 				end
-				setStatus("Rally waiting: " .. tostring(rallyReason or "no rallied Loomians"))
+				setStatus("Rally waiting: " .. tostring(rallyReason or "no rallied Loomians") .. " | " .. progressText)
 				return false, rallyReason
 			end
 			return false, "rally helper missing"
 		end
 
-		-- Fight / Capture: Farm + Battle loops already run in ui.lua.
-		-- Do not kick encounters here — double-starts race the Farm loop and break battles.
 		local source = api:getSourceMode()
 		if source == "Trainers" then
-			setStatus("Trainer mastery grind: " .. MasteryData.formatTask(taskEntry))
+			setStatus("Trainer grind: " .. MasteryData.formatTask(taskEntry) .. " | " .. progressText)
 		else
-			setStatus("Battling for " .. MasteryData.formatTask(taskEntry))
+			setStatus("Battling: " .. MasteryData.formatTask(taskEntry) .. " | " .. progressText)
 		end
 
 		return true
@@ -907,6 +1409,22 @@ local MasteryAutomation = (function()
 		})
 
 		tab:AddButton({
+			Name = "Refresh Live Progress",
+			Icon = "refresh-cw",
+			Callback = function()
+				api:installProgressCaptureHook()
+				api:refreshLiveProgress({ fetchServer = true })
+				local family, taskEntry = api:describeCurrent()
+				local text = api:formatLiveProgress(family, taskEntry)
+				setStatus(text)
+				notify(text, 4)
+				if _G.masteryLastParsedProgress then
+					print("[LLSPLOIT][Mastery] last parsed", _G.HttpService and _G.HttpService:JSONEncode(_G.masteryLastParsedProgress) or _G.masteryLastParsedProgress)
+				end
+			end
+		})
+
+		tab:AddButton({
 			Name = "Reset Family Progress Marks",
 			Icon = "rotate-ccw",
 			Callback = function()
@@ -972,10 +1490,11 @@ local MasteryAutomation = (function()
 
 		tab:AddSection({ Name = "Notes" })
 		tab:AddLabel("Data: 135 families / 462 tasks from the Loomian Mastery wiki.")
-		tab:AddLabel("Fight tasks need that family in your party. Capture needs its grass/route.")
+		tab:AddLabel("Watches Menu.mastery.showProgressUpdate + battle mastery payloads.")
+		tab:AddLabel("When a task hits its goal, Auto Mastery marks it done and advances.")
 		tab:AddLabel("Best Move uses the type chart (SE preferred for KnockOutEffective).")
 		tab:AddLabel("Keep Mastery Fast Battle off unless you want max speed.")
-		tab:AddLabel("Evolutions + Bond stay manual (Mark Done to continue).")
+		tab:AddLabel("Evolutions + Bond stay manual unless the game reports them complete.")
 
 		api:refreshUi()
 	end

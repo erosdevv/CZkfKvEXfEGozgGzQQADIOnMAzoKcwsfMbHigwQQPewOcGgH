@@ -1881,6 +1881,7 @@ _G.F.collectConfigSnapshot = function()
 		autoPickBestMoveEnabled = _G.F.getToggleConfigValue(_G.configUi.autoPickBestMoveToggle, _G.autoPickBestMoveEnabled ~= false),
 		masteryDelay = _G.masteryDelay,
 		masteryCompletedTasks = _G.masteryCompletedTasks,
+		masteryLiveProgress = _G.masteryLiveProgress,
 		autoEncounterEnabled = _G.F.getToggleConfigValue(_G.configUi.autoEncounterToggle, _G.autoEncounterEnabled),
 		autoRunEnabled = _G.F.getToggleConfigValue(_G.configUi.autoRunToggle, _G.autoRunEnabled),
 		autoFightCorruptEnabled = _G.F.getToggleConfigValue(_G.configUi.autoFightCorruptToggle, _G.autoFightCorruptEnabled),
@@ -2006,6 +2007,10 @@ _G.F.applyConfigVariables = function(data)
 
 	if type(data.masteryCompletedTasks) == "table" then
 		_G.masteryCompletedTasks = data.masteryCompletedTasks
+	end
+
+	if type(data.masteryLiveProgress) == "table" then
+		_G.masteryLiveProgress = data.masteryLiveProgress
 	end
 
 	if data.keepGleaming ~= nil then

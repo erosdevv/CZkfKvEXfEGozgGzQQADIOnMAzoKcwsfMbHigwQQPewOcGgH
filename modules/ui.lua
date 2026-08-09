@@ -469,6 +469,10 @@ _G.configUi.autoBattleToggle = _G.BattleTab:AddToggle({
 	Default = _G.autoBattleEnabled,
 	Color = Color3.fromRGB(255, 115, 120),
 	Callback = function(value)
+		if _G.applyingConfig then
+			_G.autoBattleEnabled = value and true or false
+			return
+		end
 		_G.F.setAutoBattleEnabled(value)
 	end
 })
@@ -1899,12 +1903,19 @@ do
 								and not automationPausedForGleaming then
 								local retryAge = lastEndAttemptAt == 0 and math.huge or now - lastEndAttemptAt
 
-								if _G.autoMoveOneEnabled
-									and _G.autoEncounterEnabled
-									and retryAge >= _G.CodexGetEndRetryDelay()
-									and _G.F.isBattleIntroComplete(battle) then
-									lastEndAttemptAt = now
-									_G.F.useMoveOne(battle)
+								if _G.autoMoveOneEnabled then
+									-- Fighting for EXP/mastery/KO: never fall through to flee.
+									if retryAge >= _G.CodexGetEndRetryDelay()
+										and (
+											_G.F.isBattleIntroComplete(battle)
+											or _G.F.isBattleMainMenuOpen()
+											or _G.F.isBattleMoveMenuOpen()
+											or battle.state == "input"
+											or battle.readyForActions == true
+										) then
+										lastEndAttemptAt = now
+										_G.F.useMoveOne(battle)
+									end
 								elseif _G.F.isWrongEncounterTargetFoe(battle)
 									and _G.F.canFleeAfterAutoRunDelay(battle, menuReadyAt) then
 									lastEndAttemptAt = now
