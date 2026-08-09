@@ -1,14 +1,14 @@
 -- mastery.lua
 -- MasteryAutomation: drive Farm / Catch / Rally / Battle for Loomian Mastery tasks.
 local MasteryData = (function()
-	-- Loaded as a sibling module by main.lua before this file when named mastery_data.
+	-- Loaded as a sibling module by main.lua before this file when named mastery_db.
 	-- Fallback require-style: the loader executes each file independently, so data
-	-- is stashed on _G by mastery_data.lua.
+	-- is stashed on _G by mastery_db.lua.
 	return _G.MasteryData
 end)()
 
 if type(MasteryData) ~= "table" then
-	error("[LLSPLOIT] MasteryData missing - load modules/mastery_data.lua before mastery.lua")
+	error("[LLSPLOIT] MasteryData missing - load modules/mastery_db.lua before mastery.lua")
 end
 
 local MasteryAutomation = (function()

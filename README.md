@@ -66,7 +66,7 @@ modules/
   catch.lua       CatchAutomation
   arcade.lua      ArcadeAutomation (Disc Drop)
   fossil.lua      fossil revive + config save/load
-  mastery_data.lua Loomian Mastery wiki task database
+  mastery_db.lua   Loomian Mastery wiki task database
   mastery.lua     MasteryAutomation (Auto Mastery)
   ui.lua          window, tabs, background loops
 ```
