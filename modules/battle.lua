@@ -2231,6 +2231,12 @@ _G.F.finishNaturalBattleRun = function(battle, escaped, masteryUpdate, queueActi
 
 	if type(masteryUpdate) == "table" then
 		battle.masteryProgressUpdate = masteryUpdate
+		pcall(function()
+			local automation = _G.MasteryAutomation
+			if type(automation) == "table" and type(automation.onProgressUpdate) == "function" then
+				automation:onProgressUpdate(masteryUpdate)
+			end
+		end)
 	end
 
 	if type(queueActions) == "table" then
